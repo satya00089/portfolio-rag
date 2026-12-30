@@ -3,10 +3,15 @@ import importlib
 import io
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from botocore.exceptions import ClientError
+from botocore.session import Session
 from fastapi.testclient import TestClient
 
 from api import titan
@@ -156,67 +161,198 @@ def test_oversized_and_invalid_request_bodies_are_bounded_and_never_echo_or_log(
     assert sentinel not in caplog.text
 
 
-def test_dynamodb_daily_limiter_is_atomic_and_explicitly_fail_closed(monkeypatch):
+def conditional_error(code, status):
+    return ClientError(
+        {"Error": {"Code": code, "Message": "synthetic"}, "ResponseMetadata": {"HTTPStatusCode": status}},
+        "PutObject",
+    )
+
+
+class AtomicFakeS3:
+    def __init__(self):
+        self.objects = {}
+        self.calls = []
+        self.lock = Lock()
+
+    def put_object(self, **kwargs):
+        with self.lock:
+            self.calls.append(kwargs)
+            key = kwargs["Key"]
+            if key in self.objects:
+                raise conditional_error("PreconditionFailed", 412)
+            self.objects[key] = kwargs["Body"]
+            return {"ETag": '"synthetic"'}
+
+
+def test_s3_quota_uses_conditional_encrypted_put_on_fixed_prefix(monkeypatch):
     api = load_api(monkeypatch)
+    client = AtomicFakeS3()
+    limiter = api.S3DailyLimiter("private-quota-bucket", "123456789012", client=client)
+    limiter.consume("2026-12-30")
+    assert client.calls == [{
+        "Bucket": "private-quota-bucket",
+        "Key": "portfolio/runtime-quota/v1/2026-12-30/1",
+        "Body": b"reserved",
+        "IfNoneMatch": "*",
+        "ServerSideEncryption": "AES256",
+        "ExpectedBucketOwner": "123456789012",
+    }]
+    assert not hasattr(client, "get_object")
+
+
+def test_runtime_botocore_put_object_model_supports_if_none_match():
+    put_object = Session().get_service_model("s3").operation_model("PutObject")
+    assert "IfNoneMatch" in put_object.input_shape.members
+    assert "ExpectedBucketOwner" in put_object.input_shape.members
+
+
+def test_s3_quota_retries_409_and_advances_after_412():
+    import api.main as api
+
+    class ScriptedS3:
+        def __init__(self):
+            self.calls = []
+
+        def put_object(self, **kwargs):
+            self.calls.append(kwargs)
+            if len(self.calls) == 1:
+                raise conditional_error("PreconditionFailed", 412)
+            if len(self.calls) in (2, 3):
+                raise conditional_error("ConditionalRequestConflict", 409)
+            return {}
+
+    client = ScriptedS3()
+    api.S3DailyLimiter("private-quota-bucket", "123456789012", client=client).consume("2026-12-30")
+    assert [call["Key"].rsplit("/", 1)[-1] for call in client.calls] == ["1", "2", "2", "2"]
+
+
+def test_s3_quota_fails_closed_on_exhausted_conflicts_and_ambiguous_errors():
+    import api.main as api
+
+    class AlwaysConflict:
+        calls = 0
+
+        def put_object(self, **_kwargs):
+            self.calls += 1
+            raise conditional_error("ConditionalRequestConflict", 409)
+
+    conflict = AlwaysConflict()
+    with pytest.raises(api.QuotaUnavailable):
+        api.S3DailyLimiter("private-quota-bucket", "123456789012", client=conflict).consume("2026-12-30")
+    assert conflict.calls == api.S3DailyLimiter.MAX_CONFLICT_RETRIES + 1
+
+    class AmbiguousTimeout:
+        def __init__(self):
+            self.objects = set()
+
+        def put_object(self, **kwargs):
+            self.objects.add(kwargs["Key"])
+            raise TimeoutError("synthetic timeout after the service may have committed")
+
+    ambiguous = AmbiguousTimeout()
+    with pytest.raises(api.QuotaUnavailable):
+        api.S3DailyLimiter("private-quota-bucket", "123456789012", client=ambiguous).consume("2026-12-30")
+    assert ambiguous.objects == {"portfolio/runtime-quota/v1/2026-12-30/1"}
+
+
+def test_s3_quota_concurrent_reservations_never_exceed_five():
+    import api.main as api
+
+    client = AtomicFakeS3()
+    limiter = api.S3DailyLimiter("private-quota-bucket", "123456789012", client=client)
+
+    def reserve(_):
+        try:
+            limiter.consume("2026-12-30")
+            return "reserved"
+        except api.DailyLimitReached:
+            return "limited"
+
+    with ThreadPoolExecutor(max_workers=32) as pool:
+        results = list(pool.map(reserve, range(32)))
+    assert results.count("reserved") == 5
+    assert results.count("limited") == 27
+    assert len(client.objects) == 5
+    assert set(client.objects) == {f"portfolio/runtime-quota/v1/2026-12-30/{slot}" for slot in range(1, 6)}
+
+
+@pytest.mark.parametrize("date", ["20261230", "2026-13-30", "2026-12-30T00:00:00Z"])
+def test_s3_quota_rejects_non_iso_dates_without_puts(date):
+    import api.main as api
+
+    class NoCalls:
+        calls = 0
+
+        def put_object(self, **_kwargs):
+            self.calls += 1
+
+    client = NoCalls()
+    with pytest.raises(ValueError, match="ISO UTC date"):
+        api.S3DailyLimiter("private-quota-bucket", "123456789012", client=client).consume(date)
+    assert client.calls == 0
+
+
+def test_s3_quota_day_rolls_at_utc_midnight(monkeypatch):
+    api = load_api(monkeypatch)
+    monkeypatch.setenv("RATE_LIMIT_MODE", "s3")
+    client = AtomicFakeS3()
+    limiter = api.S3DailyLimiter("private-quota-bucket", "123456789012", client=client)
+    monkeypatch.setattr(api, "get_s3_limiter", lambda: limiter)
     calls = []
 
-    class FakeDynamo:
-        def update_item(self, **kwargs):
-            calls.append(kwargs)
+    class FixedClock(datetime):
+        current = datetime(2026, 12, 30, 23, 59, 59, tzinfo=timezone.utc)
 
-    limiter = api.DynamoDailyLimiter("portfolio-daily-limit", client=FakeDynamo())
-    limiter.consume("2026-12-30")
-    call = calls[0]
-    assert call["TableName"] == "portfolio-daily-limit"
-    assert call["Key"] == {"pk": {"S": "DAY#2026-12-30"}}
-    assert call["ConditionExpression"] == "attribute_not_exists(#count) OR #count < :limit"
-    assert call["ExpressionAttributeValues"][":limit"] == {"N": str(api.MAX_DAILY_REQUESTS)}
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz) if tz else cls.current.replace(tzinfo=None)
 
-    monkeypatch.setenv("RATE_LIMIT_MODE", "dynamodb")
-    monkeypatch.delenv("RATE_LIMIT_TABLE", raising=False)
-    response = TestClient(api.app).post("/api/query", json={"q": "résumé"})
-    assert response.status_code == 503
-    assert response.json()["detail"]["code"] == "rate_limit_unavailable"
+    monkeypatch.setattr(api, "datetime", FixedClock)
 
-    monkeypatch.delenv("RATE_LIMIT_MODE", raising=False)
-    monkeypatch.setenv("APP_ENV", "production")
-    production_response = TestClient(api.app).post("/api/query", json={"q": "résumé"})
-    assert production_response.status_code == 503
-    assert production_response.json()["detail"]["code"] == "rate_limit_unavailable"
-    monkeypatch.setenv("RATE_LIMIT_MODE", "local")
-    production_local = TestClient(api.app).post("/api/query", json={"q": "résumé"})
-    assert production_local.status_code == 503
+    async def answer(_req):
+        calls.append("query")
+        return {"answer": "ok", "sources": []}
+
+    monkeypatch.setattr(api, "query_rag", answer)
+    app = TestClient(api.app)
+    before = app.post("/api/query", json={"q": "résumé"})
+    FixedClock.current = datetime(2026, 12, 31, 0, 0, 0, tzinfo=timezone.utc)
+    after = app.post("/api/query", json={"q": "résumé"})
+    assert before.status_code == after.status_code == 200
+    assert set(client.objects) == {
+        "portfolio/runtime-quota/v1/2026-12-30/1",
+        "portfolio/runtime-quota/v1/2026-12-31/1",
+    }
+    assert len(calls) == 2
 
 
-
-
-@pytest.mark.parametrize("raw,expected", [(None, 5), ("", 5), ("5", 5), ("20", 20), ("1", 1)])
-def test_daily_request_limit_defaults_to_five_and_allows_only_one_through_twenty(raw, expected):
-    api = importlib.import_module("api.main")
-    assert api.parse_daily_request_limit(raw) == expected
-
-
-@pytest.mark.parametrize("raw", ["0", "21", "-1", "5.0", "many"])
-def test_daily_request_limit_rejects_invalid_values(raw):
-    api = importlib.import_module("api.main")
-    with pytest.raises(ValueError, match="between 1 and 20"):
-        api.parse_daily_request_limit(raw)
-
-
-def test_dynamodb_limiter_returns_daily_limit_without_querying(monkeypatch):
+def test_s3_quota_rejection_and_unavailable_bucket_skip_downstream(monkeypatch):
     api = load_api(monkeypatch)
+    monkeypatch.setenv("RATE_LIMIT_MODE", "s3")
+    client = AtomicFakeS3()
+    for slot in range(1, 6):
+        client.objects[f"portfolio/runtime-quota/v1/2026-12-30/{slot}"] = b"reserved"
+    limiter = api.S3DailyLimiter("private-quota-bucket", "123456789012", client=client)
+    monkeypatch.setattr(api, "get_s3_limiter", lambda: limiter)
+    downstream = []
 
-    class Capped:
-        def consume(self, _today):
-            raise api.DailyLimitReached
+    async def answer(_req):
+        downstream.append("query")
+        return {"answer": "ok", "sources": []}
 
-    monkeypatch.setenv("RATE_LIMIT_MODE", "dynamodb")
-    monkeypatch.setenv("RATE_LIMIT_TABLE", "portfolio-daily-limit")
-    monkeypatch.setattr(api, "get_dynamo_limiter", lambda: Capped())
+    monkeypatch.setattr(api, "query_rag", answer)
     response = TestClient(api.app).post("/api/query", json={"q": "résumé"})
     assert response.status_code == 429
-    assert response.json()["detail"]["code"] == "daily_limit"
-    api.bedrock_runtime_client.converse.assert_not_called()
+    assert downstream == []
+
+    class MissingConfig:
+        def consume(self, _today):
+            raise api.QuotaUnavailable
+
+    monkeypatch.setattr(api, "get_s3_limiter", lambda: MissingConfig())
+    unavailable = TestClient(api.app).post("/api/query", json={"q": "résumé"})
+    assert unavailable.status_code == 503
+    assert downstream == []
 
 
 def test_provider_error_does_not_leak_exception_message(monkeypatch):

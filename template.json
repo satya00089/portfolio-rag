@@ -1,7 +1,7 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
   "Transform": "AWS::Serverless-2016-10-31",
-  "Description": "Scoped portfolio assistant API, pinned Bedrock Guardrail, and global daily quota. Review only; not deployed.",
+  "Description": "Scoped portfolio assistant API with pinned Bedrock Guardrail and five fixed S3 quota slots per UTC day.",
   "Parameters": {
     "CorsOrigin": {
       "Type": "String",
@@ -9,42 +9,15 @@
       "AllowedPattern": "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$",
       "Description": "One exact HTTPS origin; use a separate stack and exact origin for staging."
     },
-    "DailyRequestLimit": {
-      "Type": "Number",
-      "Default": 5,
-      "MinValue": 1,
-      "MaxValue": 20,
-      "Description": "Global UTC-day request cap. Defaults to five; increase only after explicit approval."
+    "RuntimeQuotaBucketName": {
+      "Type": "String",
+      "MinLength": 3,
+      "MaxLength": 63,
+      "AllowedPattern": "^[a-z0-9][a-z0-9.-]*[a-z0-9]$",
+      "Description": "Existing private general-purpose S3 bucket. The Lambda can write only to the runtime-quota prefix."
     }
   },
   "Resources": {
-    "DailyQuotaTable": {
-      "Type": "AWS::DynamoDB::Table",
-      "DeletionPolicy": "Retain",
-      "UpdateReplacePolicy": "Retain",
-      "Properties": {
-        "TableName": {
-          "Fn::Sub": "${AWS::StackName}-daily-quota"
-        },
-        "BillingMode": "PAY_PER_REQUEST",
-        "AttributeDefinitions": [
-          {
-            "AttributeName": "pk",
-            "AttributeType": "S"
-          }
-        ],
-        "KeySchema": [
-          {
-            "AttributeName": "pk",
-            "KeyType": "HASH"
-          }
-        ],
-        "TimeToLiveSpecification": {
-          "AttributeName": "expiresAt",
-          "Enabled": true
-        }
-      }
-    },
     "BedrockGuardrail": {
       "Type": "AWS::Bedrock::Guardrail",
       "Properties": {
@@ -187,12 +160,15 @@
                 },
                 {
                   "Effect": "Allow",
-                  "Action": "dynamodb:UpdateItem",
+                  "Action": "s3:PutObject",
                   "Resource": {
-                    "Fn::GetAtt": [
-                      "DailyQuotaTable",
-                      "Arn"
-                    ]
+                    "Fn::Sub": "arn:${AWS::Partition}:s3:::${RuntimeQuotaBucketName}/portfolio/runtime-quota/v1/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "s3:if-none-match": "*",
+                      "s3:x-amz-server-side-encryption": "AES256"
+                    }
                   }
                 },
                 {
@@ -307,15 +283,15 @@
             },
             "S3_VECTOR_BUCKET": "portfolio-field-notes",
             "S3_VECTOR_INDEX": "portfolio-titan-v2",
-            "RATE_LIMIT_MODE": "dynamodb",
-            "RATE_LIMIT_TABLE": {
-              "Ref": "DailyQuotaTable"
-            },
+            "RATE_LIMIT_MODE": "s3",
             "CORS_ALLOW_ORIGINS": {
               "Ref": "CorsOrigin"
             },
-            "DAILY_REQUEST_LIMIT": {
-              "Ref": "DailyRequestLimit"
+            "RATE_LIMIT_BUCKET": {
+              "Ref": "RuntimeQuotaBucketName"
+            },
+            "RATE_LIMIT_EXPECTED_BUCKET_OWNER": {
+              "Ref": "AWS::AccountId"
             }
           }
         },
@@ -374,11 +350,6 @@
       "Description": "HTTP API base URL. Not live until this stack is explicitly deployed.",
       "Value": {
         "Fn::Sub": "https://${AssistantApi}.execute-api.${AWS::Region}.amazonaws.com"
-      }
-    },
-    "DailyQuotaTableName": {
-      "Value": {
-        "Ref": "DailyQuotaTable"
       }
     },
     "PinnedGuardrailIdentifier": {
