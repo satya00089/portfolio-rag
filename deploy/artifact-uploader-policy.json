@@ -1,0 +1,24 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "BucketDiscoveryForThisDeployBucket",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetBucketLocation",
+        "s3:ListBucket"
+      ],
+      "Resource": "arn:aws:s3:::portfolio-field-notes-deploy-402116777353-ap-south-1"
+    },
+    {
+      "Sid": "SamArtifactObjectsOnly",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject",
+        "s3:AbortMultipartUpload"
+      ],
+      "Resource": "arn:aws:s3:::portfolio-field-notes-deploy-402116777353-ap-south-1/sam-artifacts/*"
+    }
+  ]
+}

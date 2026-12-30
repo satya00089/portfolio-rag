@@ -27,6 +27,12 @@ def build_package(output: Path = OUTPUT) -> dict[str, str]:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / relative, target)
     shutil.copyfile(ROOT / "requirements-lambda.txt", output / "requirements.txt")
+    # Keep generated artifacts deterministic even if a previous local build or
+    # compile step left Python bytecode under a copied source directory.
+    for cache_dir in sorted(output.rglob("__pycache__"), reverse=True):
+        shutil.rmtree(cache_dir)
+    for bytecode in output.rglob("*.pyc"):
+        bytecode.unlink()
     entries = {}
     for path in sorted(item for item in output.rglob("*") if item.is_file()):
         if path.name == "package-manifest.json":

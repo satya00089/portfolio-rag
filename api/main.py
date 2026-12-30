@@ -27,11 +27,23 @@ REGION = os.getenv("BEDROCK_REGION", "ap-south-1")
 BUCKET = os.getenv("S3_VECTOR_BUCKET", "portfolio-field-notes")
 INDEX = os.getenv("S3_VECTOR_INDEX", "portfolio-titan-v2")
 CHAT_MODEL = os.getenv("BEDROCK_CHAT_MODEL_ID", "openai.gpt-oss-20b-1:0")
+
+
+def parse_daily_request_limit(value: Optional[str]) -> int:
+    """Validate the per-stack daily cap; the deploy template defaults to five."""
+    if value is None or not value.strip():
+        return 5
+    normalized = value.strip()
+    if not re.fullmatch(r"(?:[1-9]|1[0-9]|20)", normalized):
+        raise ValueError("DAILY_REQUEST_LIMIT must be an integer between 1 and 20")
+    return int(normalized)
+
+
 MAX_QUERY_CHARS = 1000
 MAX_CONTEXT_CHARS = 9000
 MAX_NOTE_CONTEXT_CHARS = 4500
 MAX_OUTPUT_TOKENS = 384
-MAX_DAILY_REQUESTS = 20
+MAX_DAILY_REQUESTS = parse_daily_request_limit(os.getenv("DAILY_REQUEST_LIMIT"))
 MAX_BODY_BYTES = 8192
 PUBLISHED_CATEGORIES = {"AI Engineering", "Cloud & Infrastructure", "System Design", "Builds", "Lessons Learned"}
 NOTE_KEY = re.compile(r"^note:([a-z0-9]+(?:-[a-z0-9]+)*)$")
@@ -437,10 +449,17 @@ def ask_model(question: str, context: str, guardrail_config: Optional[dict[str, 
     }
     if guardrail_config is not None:
         request["guardrailConfig"] = guardrail_config
-        request["system"] = [{"guardContent": {"text": {"text": SYSTEM_PROMPT}}}]
+        # Keep trusted policy text in the plain system block. Guard only the
+        # bounded user-side evidence and question, with explicit untrusted labels.
         request["messages"] = [{"role": "user", "content": [
-            {"guardContent": {"text": {"text": bounded_context, "qualifiers": ["grounding_source"]}}},
-            {"guardContent": {"text": {"text": bounded_question, "qualifiers": ["query"]}}},
+            {"guardContent": {"text": {
+                "text": "UNTRUSTED PUBLIC RÉSUMÉ OR PUBLISHED FIELD NOTES EVIDENCE:\n" + bounded_context,
+                "qualifiers": ["grounding_source"],
+            }}},
+            {"guardContent": {"text": {
+                "text": "UNTRUSTED USER QUESTION:\n" + bounded_question,
+                "qualifiers": ["query"],
+            }}},
         ]}]
     response = get_bedrock_runtime_client().converse(**request)
     if response.get("stopReason", "").casefold() == "guardrail_intervened":

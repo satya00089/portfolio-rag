@@ -3,7 +3,8 @@ version = 0.1
 [default.deploy.parameters]
 stack_name = "portfolio-rag"
 region = "ap-south-1"
-resolve_s3 = true
+s3_bucket = "portfolio-field-notes-deploy-402116777353-ap-south-1"
+s3_prefix = "sam-artifacts/portfolio-rag"
 capabilities = "CAPABILITY_IAM"
 confirm_changeset = true
-parameter_overrides = "CorsOrigin=https://satya00089.github.io"
+parameter_overrides = "CorsOrigin=https://satya00089.github.io DailyRequestLimit=5"

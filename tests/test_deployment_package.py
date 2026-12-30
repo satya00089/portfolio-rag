@@ -9,12 +9,13 @@ import types
 from pathlib import Path
 
 from deploy.package_lambda import ROOT, build_package
-from deploy.validate_template import load_template, validate_template
+from deploy.validate_template import load_template, validate_artifact_controls, validate_template
 
 
 def test_sam_template_has_scoped_runtime_and_guardrail_controls():
     template = load_template()
     assert validate_template(template) == []
+    assert validate_artifact_controls() == []
     resources = template["Resources"]
     statements = resources["AssistantExecutionRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
     actions = {action for statement in statements for action in ([statement["Action"]] if isinstance(statement.get("Action"), str) else statement.get("Action", []))}
@@ -24,8 +25,21 @@ def test_sam_template_has_scoped_runtime_and_guardrail_controls():
     assert "iam:*" not in actions
     assert resources["BedrockGuardrailVersion"]["Type"] == "AWS::Bedrock::GuardrailVersion"
     assert resources["AssistantFunction"]["Properties"]["Environment"]["Variables"]["BEDROCK_GUARDRAIL_REQUIRED"] == "true"
+    daily_limit = template["Parameters"]["DailyRequestLimit"]
+    assert (daily_limit["Default"], daily_limit["MinValue"], daily_limit["MaxValue"]) == (5, 1, 20)
+    assert resources["AssistantFunction"]["Properties"]["Environment"]["Variables"]["DAILY_REQUEST_LIMIT"] == {"Ref":"DailyRequestLimit"}
+    prompt_attack = next(item for item in resources["BedrockGuardrail"]["Properties"]["ContentPolicyConfig"]["FiltersConfig"] if item["Type"] == "PROMPT_ATTACK")
+    assert prompt_attack["InputStrength"] == "HIGH" and prompt_attack["InputAction"] == "BLOCK" and prompt_attack["InputEnabled"] is True
+    assert prompt_attack["OutputStrength"] == "NONE" and prompt_attack["OutputAction"] == "NONE" and prompt_attack["OutputEnabled"] is False
+    version_ref = resources["BedrockGuardrailVersion"]["Properties"]["GuardrailIdentifier"]
+    assert version_ref == {"Fn::GetAtt":["BedrockGuardrail","GuardrailId"]}
+    assert resources["BedrockGuardrailVersion"]["Type"] == "AWS::Bedrock::GuardrailVersion"
+    variables = resources["AssistantFunction"]["Properties"]["Environment"]["Variables"]
+    assert variables["BEDROCK_GUARDRAIL_ID"] == {"Fn::GetAtt":["BedrockGuardrailVersion","GuardrailId"]}
+    assert variables["BEDROCK_GUARDRAIL_VERSION"] == {"Fn::GetAtt":["BedrockGuardrailVersion","Version"]}
     content_filters = resources["BedrockGuardrail"]["Properties"]["ContentPolicyConfig"]["FiltersConfig"]
-    assert all(item["InputAction"] == "BLOCK" and item["OutputAction"] == "BLOCK" for item in content_filters)
+    assert all(item["InputAction"] == "BLOCK" for item in content_filters)
+    assert all(item["OutputAction"] == "BLOCK" for item in content_filters if item["Type"] != "PROMPT_ATTACK")
     pii = resources["BedrockGuardrail"]["Properties"]["SensitiveInformationPolicyConfig"]["PiiEntitiesConfig"]
     assert all(item["InputAction"] == "BLOCK" and item["OutputAction"] == "BLOCK" for item in pii)
     assert "NAME" not in {item["Type"] for item in pii}
@@ -64,6 +78,8 @@ def test_lambda_package_is_deterministic_minimal_and_contains_no_dev_fixtures():
         assert not any("fixture" in path.lower() or "example" in path.lower() or path.startswith("tests/") for path in paths)
         assert "mangum==0.19.0" in (first / "requirements.txt").read_text()
         assert not any(path.endswith(".env") for path in paths)
+        assert not any("__pycache__" in path.split("/") or path.endswith(".pyc") for path in paths)
+        assert not any("__pycache__" in item.relative_to(first).parts or item.suffix == ".pyc" for item in first.rglob("*"))
 
 
 def test_lambda_entrypoint_wraps_fastapi_with_mangum(monkeypatch):

@@ -2,7 +2,7 @@
 
 This is a review plan only. No AWS resources or policies were created or changed.
 
-The separate SAM/CloudFormation release candidate is in `template.json`; use `python deploy/package_lambda.py`, `python deploy/validate_template.py`, and the local deployment tests before reviewing it. See `deploy/README.md` for stack, egress, IAM, and cost details. The template has not been applied.
+The separate SAM/CloudFormation release candidate is in `template.json`; use `python deploy/package_lambda.py`, `python deploy/validate_template.py`, and the local deployment tests before reviewing it. See `deploy/README.md` for stack, egress, IAM, and cost details. The deployment artifact bucket template is `deploy/artifact-bucket.template.json`, with an exact-bucket/prefix uploader policy in `deploy/artifact-uploader-policy.json`. Neither stack has been applied.
 
 ## Runtime shape
 
@@ -28,7 +28,7 @@ Attach a dedicated Lambda execution role with no write permissions in the query 
 ## Request and budget controls
 
 - Preserve the app’s input cap (1,000 characters), retrieval cap (4 notes), response cap (384 tokens), low reasoning effort, single request with no SDK retry/fallback, per-call timeout, and safe generic provider errors. Only final text blocks are returned; reasoning blocks are discarded and incomplete output fails safely.
-- Enforce a global 20 requests/UTC-day ceiling with the atomic DynamoDB day counter and TTL, keyed by date and maintained by a conditional increment. Return 429 once the cap is reached; if DynamoDB is unavailable, fail closed before model or vector calls.
+- Enforce a global daily UTC request ceiling with the atomic DynamoDB day counter and TTL, keyed by date and maintained by a conditional increment. The stack parameter defaults to 5/day and permits a maximum of 20/day; keep the default unless a higher cap is separately approved. Return 429 once the configured cap is reached; if DynamoDB is unavailable, fail closed before model or vector calls.
 - Set Lambda reserved concurrency to 2 (review before changing) and API Gateway route throttling to a small burst/rate limit. Set a Bedrock model invocation quota alarm and log only request status, duration, and safe error class; never log prompts, API keys, headers, full provider messages, or source bodies.
 - Configure HTTP API CORS to the exact portfolio origin and `localhost` only for a separately enabled staging/dev environment. Do not use `*` or credentials.
 - Keep an explicit manual deployment approval between staging validation and any live release.

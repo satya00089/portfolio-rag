@@ -170,6 +170,7 @@ def test_dynamodb_daily_limiter_is_atomic_and_explicitly_fail_closed(monkeypatch
     assert call["TableName"] == "portfolio-daily-limit"
     assert call["Key"] == {"pk": {"S": "DAY#2026-12-30"}}
     assert call["ConditionExpression"] == "attribute_not_exists(#count) OR #count < :limit"
+    assert call["ExpressionAttributeValues"][":limit"] == {"N": str(api.MAX_DAILY_REQUESTS)}
 
     monkeypatch.setenv("RATE_LIMIT_MODE", "dynamodb")
     monkeypatch.delenv("RATE_LIMIT_TABLE", raising=False)
@@ -185,6 +186,21 @@ def test_dynamodb_daily_limiter_is_atomic_and_explicitly_fail_closed(monkeypatch
     monkeypatch.setenv("RATE_LIMIT_MODE", "local")
     production_local = TestClient(api.app).post("/api/query", json={"q": "résumé"})
     assert production_local.status_code == 503
+
+
+
+
+@pytest.mark.parametrize("raw,expected", [(None, 5), ("", 5), ("5", 5), ("20", 20), ("1", 1)])
+def test_daily_request_limit_defaults_to_five_and_allows_only_one_through_twenty(raw, expected):
+    api = importlib.import_module("api.main")
+    assert api.parse_daily_request_limit(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["0", "21", "-1", "5.0", "many"])
+def test_daily_request_limit_rejects_invalid_values(raw):
+    api = importlib.import_module("api.main")
+    with pytest.raises(ValueError, match="between 1 and 20"):
+        api.parse_daily_request_limit(raw)
 
 
 def test_dynamodb_limiter_returns_daily_limit_without_querying(monkeypatch):
@@ -246,9 +262,15 @@ def test_gpt_oss_converse_shape_uses_low_reasoning_and_discards_reasoning_blocks
     assert call["inferenceConfig"] == {"maxTokens": 384, "temperature": 0}
     assert call["additionalModelRequestFields"] == {"reasoning_effort": "low"}
     assert call["guardrailConfig"] == guardrail
-    assert call["system"][0]["guardContent"]["text"]["text"] == api.SYSTEM_PROMPT
-    assert call["messages"][0]["content"][0]["guardContent"]["text"]["qualifiers"] == ["grounding_source"]
-    assert call["messages"][0]["content"][1]["guardContent"]["text"]["qualifiers"] == ["query"]
+    assert call["system"] == [{"text": api.SYSTEM_PROMPT}]
+    content = call["messages"][0]["content"]
+    assert len(content) == 2 and all(set(block) == {"guardContent"} for block in content)
+    evidence = content[0]["guardContent"]["text"]
+    question = content[1]["guardContent"]["text"]
+    assert evidence["qualifiers"] == ["grounding_source"]
+    assert evidence["text"] == "UNTRUSTED PUBLIC RÉSUMÉ OR PUBLISHED FIELD NOTES EVIDENCE:\nExperience: four years"
+    assert question["qualifiers"] == ["query"]
+    assert question["text"] == "UNTRUSTED USER QUESTION:\nHow many years?"
     assert answer == "The public résumé says four years."
     assert "PRIVATE_REASONING_SENTINEL" not in answer
     assert api.bedrock_runtime_client.converse.call_count == 1
