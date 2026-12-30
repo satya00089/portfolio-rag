@@ -18,6 +18,7 @@ Attach a dedicated Lambda execution role with no write permissions in the query 
 - S3 Vectors: `s3vectors:GetIndex` and `s3vectors:QueryVectors` on the exact `portfolio-field-notes/portfolio-titan-v2` index ARN.
 - Bedrock Runtime: grant `bedrock:InvokeModel` only for Titan Text Embeddings V2 (`arn:aws:bedrock:ap-south-1::foundation-model/amazon.titan-embed-text-v2:0`) and GPT-OSS 20B (`arn:aws:bedrock:ap-south-1::foundation-model/openai.gpt-oss-20b-1:0`). Converse maps to the InvokeModel permission. The tested regional SigV4 request did not require an additional Bedrock project resource; do not add a project grant unless the target Lambda account's policy specifically requires one. Do not grant Luna or other model/profile resources. This plan does not apply IAM.
 - GPT-OSS is called as the Mumbai regional model ID, without a global inference profile. Do not add cross-Region model resources or routing permissions.
+- Configure `BEDROCK_GUARDRAIL_ID` and the immutable numeric `BEDROCK_GUARDRAIL_VERSION` in production. The API fails closed for missing or malformed guardrail configuration in production. Grant `bedrock:ApplyGuardrail` only on the exact guardrail ARN, and keep `bedrock:InvokeModel` limited to the two exact foundation-model ARNs above. Add a `bedrock:GuardrailIdentifier` condition for the exact guardrail ARN and numeric version so IAM also rejects model calls that omit or change the configured guardrail. Do not grant `bedrock:CreateGuardrail`, `bedrock:UpdateGuardrail`, `bedrock:CreateGuardrailVersion`, or listing permissions to the query role. No guardrail is created or IAM policy is applied by this repository.
 - Do not attach `s3vectors:PutVectors`, `s3vectors:DeleteVectors`, bucket-policy, index-management, IAM, or infrastructure permissions to the online query role. Run the offline publisher/indexer under a separate reviewed identity.
 - For the global daily cap, provision a DynamoDB table with string partition key `pk` and TTL enabled on numeric `expiresAt`. Grant the query role only `dynamodb:UpdateItem` on that exact table ARN. Configure `RATE_LIMIT_MODE=dynamodb` and `RATE_LIMIT_TABLE=<exact-table-name>`; the API fails closed with 503 if the mode/table/adapter is unavailable. Production without explicit limiter configuration fails closed; local development without production markers keeps its explicitly local in-process limiter.
 - No long-lived AWS access keys or Bedrock bearer token in deployed Lambda settings.
@@ -30,6 +31,15 @@ Attach a dedicated Lambda execution role with no write permissions in the query 
 - Configure HTTP API CORS to the exact portfolio origin and `localhost` only for a separately enabled staging/dev environment. Do not use `*` or credentials.
 - Keep an explicit manual deployment approval between staging validation and any live release.
 
+## Guardrail policy proposal
+
+- Prompt attacks: enable Bedrock prompt-attack detection and block high-confidence attacks. The system prompt labels both the question and retrieved résumé/note text as untrusted evidence; no tools are exposed. The local Unicode-normalized detector blocks a bounded set of known patterns before inference and filters clearly malicious or credential-bearing note text, but is heuristic and is not a security boundary by itself.
+- Content: use application-appropriate high-severity harmful-content filters and deny topics for requests to reveal hidden prompts, private/unpublished information, credentials, or unrelated sensitive personal details. Let the assistant answer supported public career facts and published-note questions.
+- Secrets and PII: block credential-like values and private email/phone/address output. Keep contact fields out of résumé context. Do not blanket-block `NAME`; the public résumé name and career facts are intentional allowed content.
+- Output and citations: return only final text, discard reasoning blocks, and keep links/source IDs server-attached from validated public sources. The app rejects arbitrary URLs, Markdown links, email addresses, credential assignments, prompt references, and model-supplied citation IDs.
+- Enable the native guardrail only with an explicitly pinned numeric version. Guardrail interventions return one friendly fixed response and never cause an automatic second model call. Do not enable tracing in production responses or logs because traces may contain the original text.
+- A live guardrail smoke test is a release gate after a version is configured and the least-privilege permission is approved. Do not create a paid guardrail or make IAM changes as part of this local implementation.
+
 ## Index publication
 
 `python scripts/sync_published_notes.py` is a no-write validation/dry run; `--check` fails on source/package drift and `--sync` copies only the approved portfolio manifest into the backend package after full schema validation. `python scripts/index_notes.py` is a no-network dry run. `--apply` upserts only; stale owned keys are preserved unless the separate `--confirm-prune` flag is also supplied. The indexer uses bounded 10-record API batches and payload-size checks, stable `note:<slug>` keys and revisions, snapshots exact owned keys, verifies planned postconditions, and rolls back only observed changes to attempted keys. **Use a single writer:** run manifest sync and index publication sequentially, and keep all other note/index writers stopped until verification or rollback completes. Do not run it as part of hosted CI or deployment.
@@ -38,4 +48,7 @@ Attach a dedicated Lambda execution role with no write permissions in the query 
 
 - [Amazon Bedrock Converse API](https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html)
 - [Amazon Bedrock model invocation permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/security_iam_id-based-policy-examples.html#allow-invoke-model)
+- [GPT-OSS 20B model card and guardrail support](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-oss-20b.html)
+- [Use Guardrails with Converse](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-use-converse-api.html)
+- [Enforce guardrail use with IAM conditions](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-permissions-id.html)
 

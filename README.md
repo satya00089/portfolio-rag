@@ -13,6 +13,12 @@ Required when invoking the model or vectors:
 - `S3_VECTOR_INDEX=portfolio-titan-v2`
 - `BEDROCK_CHAT_MODEL_ID=openai.gpt-oss-20b-1:0` (default; configurable per environment)
 
+## Assistant guardrails
+
+Local deployments may omit a native Bedrock Guardrail while developing. To pin one, set both `BEDROCK_GUARDRAIL_ID` and a numeric `BEDROCK_GUARDRAIL_VERSION`; the API sends that pair only with the chat Converse request. In production (`APP_ENV=production` or Lambda), guardrails are required and missing, partial, or malformed configuration fails closed with a safe 503 before model inference. Titan embeddings are not sent guardrail parameters because Titan Text Embeddings V2 does not support them.
+
+The local safety checks normalize Unicode and detect a bounded set of high-confidence prompt-attack and credential patterns. They also reject model output containing email or phone numbers, credential assignments, URLs, markup links, prompt references, or forged source IDs. These checks are heuristic defense layers and do not replace the fixed untrusted-context prompt or the native Bedrock Guardrail.
+
 Health checks do not require credentials: `GET /api/health`. `POST /api/query` accepts a bounded question. Queries about the résumé use `api/public_resume.json` directly and never embed the résumé. Note-specific queries embed the question and retrieve only published-note vectors whose key, slug, metadata revision and content match the publication bundle. Provider errors use safe structured messages; they never return SDK exception text.
 
 ## Published notes and index
@@ -47,4 +53,4 @@ PYTHONPATH=. pytest -q
 
 Automated tests use local fakes and do not call AWS. The existing real synthetic vector test was run separately with an exact disposable key and cleanup verification; do not repeat it as part of normal testing.
 
-See [DEPLOYMENT_PLAN.md](./DEPLOYMENT_PLAN.md) for the un-applied Lambda/API Gateway/IAM, quota, CORS and staging/live plan, and [EVALUATION.md](./EVALUATION.md) for the credential-free evaluation rubric. No AWS resources or policies are changed by this repository.
+See [DEPLOYMENT_PLAN.md](./DEPLOYMENT_PLAN.md) for the un-applied Lambda/API Gateway/IAM, quota, CORS, and Guardrails plan, and [EVALUATION.md](./EVALUATION.md) for the credential-free evaluation rubric. No AWS resources or policies are changed by this repository.
