@@ -4,3 +4,4 @@ pymongo
 pydantic
 python-dotenv
 boto3>=1.40.6
+mangum==0.19.0

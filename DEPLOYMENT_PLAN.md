@@ -2,6 +2,8 @@
 
 This is a review plan only. No AWS resources or policies were created or changed.
 
+The separate SAM/CloudFormation release candidate is in `template.json`; use `python deploy/package_lambda.py`, `python deploy/validate_template.py`, and the local deployment tests before reviewing it. See `deploy/README.md` for stack, egress, IAM, and cost details. The template has not been applied.
+
 ## Runtime shape
 
 - Deploy the FastAPI app as a Python 3.12 Lambda in `ap-south-1` behind an API Gateway **HTTP API**.
