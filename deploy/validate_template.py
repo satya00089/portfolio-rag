@@ -25,7 +25,7 @@ def validate_template(template: dict[str, Any]) -> list[str]:
     table = resources.get("DailyQuotaTable", {}).get("Properties", {})
     if template.get("Transform") != "AWS::Serverless-2016-10-31": errors.append("SAM transform is required")
     if (fp.get("Runtime"), fp.get("Handler")) != ("python3.12", "api.handler.handler"): errors.append("Lambda runtime or handler is incorrect")
-    if fp.get("ReservedConcurrentExecutions") != 2: errors.append("reserved concurrency must remain capped at 2")
+    if "ReservedConcurrentExecutions" in fp: errors.append("reserved concurrency must remain unset to preserve account unreserved capacity")
     if fp.get("Timeout") != 30: errors.append("Lambda timeout must remain 30 seconds")
     if table.get("BillingMode") != "PAY_PER_REQUEST": errors.append("quota table must be on-demand")
     if table.get("TimeToLiveSpecification") != {"AttributeName":"expiresAt","Enabled":True}: errors.append("quota TTL must be enabled on expiresAt")
@@ -34,7 +34,7 @@ def validate_template(template: dict[str, Any]) -> list[str]:
     if cors.get("AllowOrigins") != [{"Ref":"CorsOrigin"}] or "*" in cors.get("AllowOrigins", []): errors.append("CORS must use one exact configured origin")
     if set(cors.get("AllowMethods", [])) != {"GET","POST","OPTIONS"}: errors.append("unexpected CORS methods")
     settings = api.get("DefaultRouteSettings", {})
-    if settings.get("ThrottlingRateLimit") != 5 or settings.get("ThrottlingBurstLimit") != 10: errors.append("API throttles must be explicitly bounded")
+    if settings.get("ThrottlingRateLimit") != 1 or settings.get("ThrottlingBurstLimit") != 2: errors.append("API throttles must remain at 1 request/second with burst 2")
     routes = {event.get("Properties", {}).get("Path"): event.get("Properties", {}).get("Method") for event in fp.get("Events", {}).values()}
     if routes != {"/api/query":"POST","/api/health":"GET"}: errors.append("only the query and health routes are expected")
     guardrail = resources.get("BedrockGuardrail", {}).get("Properties", {})

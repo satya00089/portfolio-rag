@@ -29,6 +29,11 @@ def test_sam_template_has_scoped_runtime_and_guardrail_controls():
     daily_limit = template["Parameters"]["DailyRequestLimit"]
     assert (daily_limit["Default"], daily_limit["MinValue"], daily_limit["MaxValue"]) == (5, 1, 20)
     assert resources["AssistantFunction"]["Properties"]["Environment"]["Variables"]["DAILY_REQUEST_LIMIT"] == {"Ref":"DailyRequestLimit"}
+    function_properties = resources["AssistantFunction"]["Properties"]
+    assert "ReservedConcurrentExecutions" not in function_properties
+    route_settings = resources["AssistantApi"]["Properties"]["DefaultRouteSettings"]
+    assert route_settings["ThrottlingRateLimit"] == 1
+    assert route_settings["ThrottlingBurstLimit"] == 2
     prompt_attack = next(item for item in resources["BedrockGuardrail"]["Properties"]["ContentPolicyConfig"]["FiltersConfig"] if item["Type"] == "PROMPT_ATTACK")
     assert prompt_attack["InputStrength"] == "HIGH" and prompt_attack["InputAction"] == "BLOCK" and prompt_attack["InputEnabled"] is True
     assert prompt_attack["OutputStrength"] == "NONE" and prompt_attack["OutputAction"] == "NONE" and prompt_attack["OutputEnabled"] is False
@@ -50,8 +55,9 @@ def test_sam_template_has_scoped_runtime_and_guardrail_controls():
 def test_sam_config_requires_existing_bucket_and_never_resolves_or_creates_one():
     config = (ROOT / "samconfig.example.toml").read_text(encoding="utf-8")
     assert "REPLACE_WITH_VERIFIED_EXISTING_PRIVATE_AP_SOUTH_1_BUCKET" in config
+    assert 'stack_name = "portfolio-field-notes"' in config
+    assert 's3_prefix = "portfolio"' in config
     assert "resolve_s3" not in config
-    assert "s3_prefix = \"sam-artifacts/portfolio-rag\"" in config
 
 
 def test_artifact_bucket_checker_reads_only_named_bucket_security_metadata():

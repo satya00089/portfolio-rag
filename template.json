@@ -279,7 +279,6 @@
         "Runtime": "python3.12",
         "Timeout": 30,
         "MemorySize": 512,
-        "ReservedConcurrentExecutions": 2,
         "Role": {
           "Fn::GetAtt": [
             "AssistantExecutionRole",
@@ -364,8 +363,8 @@
           "MaxAge": 600
         },
         "DefaultRouteSettings": {
-          "ThrottlingBurstLimit": 10,
-          "ThrottlingRateLimit": 5
+          "ThrottlingBurstLimit": 2,
+          "ThrottlingRateLimit": 1
         }
       }
     }
