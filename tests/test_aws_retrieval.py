@@ -45,7 +45,7 @@ def load_api(monkeypatch, vector_client=None, model_client=None):
         "projects": [{"title": "Example Project", "description": "A public sample project."}],
     })
     monkeypatch.setattr(api, "load_published_notes", lambda: {
-        "example-note": {"slug": "example-note", "title": "Example note", "category": "Builds", "date": "2025-01-02", "summary": "A sample note", "body": "A safe note."}
+        "example-note": {"slug": "example-note", "title": "Example note", "category": "Builds", "date": "2025-01-02", "summary": "A sample note", "body": "A safe note.", "minutes": 4, "sources": []}
     })
     monkeypatch.setattr(api, "embed_query", lambda _q: [0.125] * 1024)
     return api
@@ -111,7 +111,7 @@ def test_api_bounds_requests_and_uses_safe_error_response(monkeypatch):
     api = load_api(monkeypatch)
     client = TestClient(api.app)
     assert client.get("/api/health").json() == {"status": "ok"}
-    assert client.post("/api/query", json={"q": "x" * 1001}).status_code == 422
+    assert client.post("/api/query", json={"q": "SYNTHETIC_SECRET_SENTINEL" * 60}).status_code == 400
     api._daily_requests.clear()
     monkeypatch.setattr(api, "query_rag", lambda _req: None)
     # Exercise the actual route with a tiny async response.
@@ -123,6 +123,68 @@ def test_api_bounds_requests_and_uses_safe_error_response(monkeypatch):
     limited = client.post("/api/query", json={"q": "resume"})
     assert limited.status_code == 429
     assert limited.json()["detail"]["code"] == "daily_limit"
+
+
+def test_oversized_and_invalid_request_bodies_are_bounded_and_never_echo_or_log(caplog, monkeypatch):
+    api = load_api(monkeypatch)
+    client = TestClient(api.app)
+    sentinel = "SYNTHETIC_SECRET_SENTINEL"
+    oversized = client.post("/api/query", content=b"{" + b"x" * (api.MAX_BODY_BYTES + 1))
+    invalid = client.post("/api/query", content=("{" + sentinel).encode(), headers={"content-type": "application/json"})
+    invalid_model = client.post("/api/query", json={"q": sentinel * 60})
+    assert oversized.status_code == 413
+    assert invalid.status_code == 400
+    assert invalid_model.status_code == 400
+    for response in (oversized, invalid, invalid_model):
+        assert sentinel not in response.text
+    assert sentinel not in caplog.text
+
+
+def test_dynamodb_daily_limiter_is_atomic_and_explicitly_fail_closed(monkeypatch):
+    api = load_api(monkeypatch)
+    calls = []
+
+    class FakeDynamo:
+        def update_item(self, **kwargs):
+            calls.append(kwargs)
+
+    limiter = api.DynamoDailyLimiter("portfolio-daily-limit", client=FakeDynamo())
+    limiter.consume("2026-12-30")
+    call = calls[0]
+    assert call["TableName"] == "portfolio-daily-limit"
+    assert call["Key"] == {"pk": {"S": "DAY#2026-12-30"}}
+    assert call["ConditionExpression"] == "attribute_not_exists(#count) OR #count < :limit"
+
+    monkeypatch.setenv("RATE_LIMIT_MODE", "dynamodb")
+    monkeypatch.delenv("RATE_LIMIT_TABLE", raising=False)
+    response = TestClient(api.app).post("/api/query", json={"q": "résumé"})
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "rate_limit_unavailable"
+
+    monkeypatch.delenv("RATE_LIMIT_MODE", raising=False)
+    monkeypatch.setenv("APP_ENV", "production")
+    production_response = TestClient(api.app).post("/api/query", json={"q": "résumé"})
+    assert production_response.status_code == 503
+    assert production_response.json()["detail"]["code"] == "rate_limit_unavailable"
+    monkeypatch.setenv("RATE_LIMIT_MODE", "local")
+    production_local = TestClient(api.app).post("/api/query", json={"q": "résumé"})
+    assert production_local.status_code == 503
+
+
+def test_dynamodb_limiter_returns_daily_limit_without_querying(monkeypatch):
+    api = load_api(monkeypatch)
+
+    class Capped:
+        def consume(self, _today):
+            raise api.DailyLimitReached
+
+    monkeypatch.setenv("RATE_LIMIT_MODE", "dynamodb")
+    monkeypatch.setenv("RATE_LIMIT_TABLE", "portfolio-daily-limit")
+    monkeypatch.setattr(api, "get_dynamo_limiter", lambda: Capped())
+    response = TestClient(api.app).post("/api/query", json={"q": "résumé"})
+    assert response.status_code == 429
+    assert response.json()["detail"]["code"] == "daily_limit"
+    api.openai_client.chat.completions.create.assert_not_called()
 
 
 def test_provider_error_does_not_leak_exception_message(monkeypatch):

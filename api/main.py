@@ -7,7 +7,6 @@ import logging
 import os
 import re
 import threading
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -16,8 +15,9 @@ import boto3
 from botocore.config import Config
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from openai import OpenAI
+from starlette.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from api import titan
@@ -36,6 +36,7 @@ MAX_CONTEXT_CHARS = 9000
 MAX_NOTE_CONTEXT_CHARS = 4500
 MAX_OUTPUT_TOKENS = 360
 MAX_DAILY_REQUESTS = 20
+MAX_BODY_BYTES = 8192
 PUBLISHED_CATEGORIES = {"AI Engineering", "Cloud & Infrastructure", "System Design", "Builds", "Lessons Learned"}
 NOTE_KEY = re.compile(r"^note:([a-z0-9]+(?:-[a-z0-9]+)*)$")
 NOTE_INTENT = re.compile(
@@ -95,6 +96,50 @@ bedrock_runtime_client: Any = None
 openai_client: Any = None
 _rate_lock = threading.Lock()
 _daily_requests: dict[tuple[str, str], int] = {}
+_dynamo_limiter: Any = None
+
+
+class DailyLimitReached(Exception):
+    pass
+
+
+class DynamoDailyLimiter:
+    """Atomic global UTC-day counter. Caller must explicitly enable it."""
+
+    def __init__(self, table_name: str, client: Any = None):
+        if not table_name:
+            raise ValueError("DynamoDB rate limit table is not configured")
+        self.table_name = table_name
+        self.client = client or boto3.client("dynamodb", region_name=REGION, config=Config(connect_timeout=3, read_timeout=5, retries={"max_attempts": 0}))
+
+    def consume(self, today: str) -> None:
+        from botocore.exceptions import ClientError
+        ttl = int(datetime.now(timezone.utc).timestamp()) + 3 * 24 * 60 * 60
+        try:
+            self.client.update_item(
+                TableName=self.table_name,
+                Key={"pk": {"S": f"DAY#{today}"}},
+                UpdateExpression="SET #expires = :expires ADD #count :one",
+                ConditionExpression="attribute_not_exists(#count) OR #count < :limit",
+                ExpressionAttributeNames={"#count": "count", "#expires": "expiresAt"},
+                ExpressionAttributeValues={":one": {"N": "1"}, ":limit": {"N": str(MAX_DAILY_REQUESTS)}, ":expires": {"N": str(ttl)}},
+                ReturnValues="NONE",
+            )
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code")
+            if code == "ConditionalCheckFailedException":
+                raise DailyLimitReached from None
+            raise
+
+
+def get_dynamo_limiter() -> DynamoDailyLimiter:
+    global _dynamo_limiter
+    table_name = os.getenv("RATE_LIMIT_TABLE", "").strip()
+    if not table_name:
+        raise RuntimeError("DynamoDB rate limit table is not configured")
+    if _dynamo_limiter is None or _dynamo_limiter.table_name != table_name:
+        _dynamo_limiter = DynamoDailyLimiter(table_name)
+    return _dynamo_limiter
 
 
 def get_vector_client():
@@ -189,32 +234,8 @@ def resume_context(resume: dict[str, Any]) -> str:
 
 def load_published_notes() -> dict[str, dict[str, Any]]:
     path = Path(os.getenv("PUBLISHED_NOTES_PATH", ROOT / "content" / "published_notes.json"))
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    if not isinstance(raw, dict) or raw.get("version") != 1 or not isinstance(raw.get("notes"), list):
-        return {}
-    published: dict[str, dict[str, Any]] = {}
-    for note in raw["notes"]:
-        if not isinstance(note, dict):
-            continue
-        slug = note.get("slug")
-        if (
-            not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug)
-            or not isinstance(note.get("title"), str) or not note["title"].strip()
-            or not isinstance(note.get("date"), str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", note["date"])
-            or not isinstance(note.get("category"), str) or note.get("category") not in PUBLISHED_CATEGORIES
-            or not isinstance(note.get("summary"), str)
-            or not isinstance(note.get("body"), str) or len(note["body"]) > 12000
-        ):
-            continue
-        try:
-            date.fromisoformat(note["date"])
-        except ValueError:
-            continue
-        published[slug] = note
-    return published
+    from scripts.index_notes import load_notes
+    return {note["slug"]: note for note in load_notes(path)}
 
 
 def notes_are_relevant(question: str) -> bool:
@@ -226,7 +247,7 @@ def public_note_text(note: dict[str, Any]) -> str:
 
 
 def public_note_revision(note: dict[str, Any]) -> str:
-    normalized = {key: note.get(key, []) if key == "sources" else note[key] for key in ("slug", "title", "date", "category", "summary", "body", "sources")}
+    normalized = {key: note.get(key, []) if key == "sources" else note[key] for key in ("slug", "title", "date", "category", "summary", "body", "minutes", "sources")}
     return hashlib.sha256(json.dumps(normalized, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
@@ -364,8 +385,24 @@ async def query_rag(req: QueryRequest) -> dict[str, Any]:
 
 
 def _rate_limit(request: Request) -> None:
-    remote = request.client.host if request.client else "unknown"
     today = datetime.now(timezone.utc).date().isoformat()
+    configured_mode = os.getenv("RATE_LIMIT_MODE", "").lower()
+    is_production = os.getenv("APP_ENV", "").lower() == "production" or bool(os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+    if is_production and configured_mode != "dynamodb":
+        raise HTTPException(status_code=503, detail={"code": "rate_limit_unavailable", "message": "The assistant is temporarily unavailable."})
+    mode = configured_mode or "local"
+    if mode == "dynamodb":
+        try:
+            get_dynamo_limiter().consume(today)
+            return
+        except DailyLimitReached:
+            raise HTTPException(status_code=429, detail={"code": "daily_limit", "message": "Daily assistant limit reached. Please try again tomorrow."}) from None
+        except Exception as exc:
+            logging.warning("Rate limiter unavailable (%s)", type(exc).__name__)
+            raise HTTPException(status_code=503, detail={"code": "rate_limit_unavailable", "message": "The assistant is temporarily unavailable."}) from None
+    if mode != "local":
+        raise HTTPException(status_code=503, detail={"code": "rate_limit_unavailable", "message": "The assistant is temporarily unavailable."})
+    remote = request.client.host if request.client else "unknown"
     key = (remote[:80], today)
     with _rate_lock:
         count = _daily_requests.get(key, 0)
@@ -387,6 +424,25 @@ async def health():
 
 
 @app.post("/api/query", response_model=QueryResponse)
-async def query_endpoint(req: QueryRequest, request: Request):
-    _rate_limit(request)
+async def query_endpoint(request: Request):
+    declared = request.headers.get("content-length")
+    if declared:
+        try:
+            if int(declared) > MAX_BODY_BYTES:
+                return JSONResponse(status_code=413, content={"detail": {"code": "request_too_large", "message": "Request body is too large."}})
+        except ValueError:
+            return JSONResponse(status_code=400, content={"detail": {"code": "invalid_request", "message": "Request body is invalid."}})
+    chunks: list[bytes] = []
+    body_size = 0
+    async for chunk in request.stream():
+        body_size += len(chunk)
+        if body_size > MAX_BODY_BYTES:
+            return JSONResponse(status_code=413, content={"detail": {"code": "request_too_large", "message": "Request body is too large."}})
+        chunks.append(chunk)
+    try:
+        payload = json.loads(b"".join(chunks))
+        req = QueryRequest.model_validate(payload)
+    except (json.JSONDecodeError, UnicodeDecodeError, ValidationError, TypeError, ValueError, RecursionError):
+        return JSONResponse(status_code=400, content={"detail": {"code": "invalid_request", "message": "Request must contain a valid, bounded query."}})
+    await run_in_threadpool(_rate_limit, request)
     return await query_rag(req)

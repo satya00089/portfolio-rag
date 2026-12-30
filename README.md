@@ -18,7 +18,15 @@ Health checks do not require credentials: `GET /api/health`. `POST /api/query` a
 
 ## Published notes and index
 
-`content/published_notes.json` is the backend's publication bundle. It starts empty. Only reviewed, public notes belong here; do not place drafts or secrets in it. Keep it synchronized with `portfolio/src/config/fieldNotes.json` when a note is approved. Markdown is rendered without raw HTML in the portfolio. The indexer rejects raw HTML, invalid categories/slugs, oversized content and unsafe source URLs.
+`portfolio/src/config/fieldNotes.json` is the only approved publication manifest. `content/published_notes.json` is its generated backend package. It starts empty. Only reviewed, public notes belong in the canonical manifest; demo fixtures are separate and are never synchronized. Validate drift without writing, then sync explicitly:
+
+```sh
+python scripts/sync_published_notes.py       # validate + dry-run drift report
+python scripts/sync_published_notes.py --check
+python scripts/sync_published_notes.py --sync
+```
+
+The validator rejects invalid calendar dates, duplicate slugs, unknown note references, unsafe URLs, raw HTML, and oversized or malformed content before it writes anything. The indexer rejects the same publication issues.
 
 Run a local, no-network dry run:
 
@@ -26,7 +34,9 @@ Run a local, no-network dry run:
 python scripts/index_notes.py
 ```
 
-The indexer is restricted to `portfolio-field-notes/portfolio-titan-v2`, uses stable `note:<slug>` keys and content revisions, skips unchanged notes, and deletes only stale keys that it can verify as `kind=field-note`. It snapshots exact owned vectors and attempts exact-key rollback on an uncertain write/delete. `--apply` writes to AWS and is intentionally separate from build/deploy; review its target and content before using it. `index_portfolio.py` and `migrate_mongo_to_s3.py` are compatibility aliases for this notes-only dry-run tool. Résumé vector ingestion from the retired Mongo/portfolio pipeline is disabled.
+The indexer is restricted to `portfolio-field-notes/portfolio-titan-v2`, uses stable `note:<slug>` keys and content revisions, skips unchanged notes, and caps each mutation batch at 10 bounded records. `--apply` only upserts; stale keys are preserved. Deletion, including an empty-manifest prune, requires the separate `--confirm-prune` flag with `--apply`. It snapshots exact owned vectors, verifies planned postconditions, and rolls back only observed changes to attempted keys. `index_portfolio.py` and `migrate_mongo_to_s3.py` are compatibility aliases for this notes-only tool. Résumé vector ingestion from the retired Mongo/portfolio pipeline is disabled.
+
+For a global production daily request cap, explicitly configure `RATE_LIMIT_MODE=dynamodb` and `RATE_LIMIT_TABLE`. The adapter uses one conditional DynamoDB increment per UTC date and fails closed when unavailable. Without both settings it is not activated; local mode uses only an in-process development limiter.
 
 ## Checks
 

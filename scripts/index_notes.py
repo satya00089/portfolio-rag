@@ -21,24 +21,31 @@ EXPECTED_INDEX = "portfolio-titan-v2"
 KEY_PATTERN = re.compile(r"^note:([a-z0-9]+(?:-[a-z0-9]+)*)$")
 CATEGORIES = {"AI Engineering", "Cloud & Infrastructure", "System Design", "Builds", "Lessons Learned"}
 MAX_NOTE_CHARS = 12000
+MAX_NOTES = 10000
+# Ten worst-case UTF-8 note payloads stay comfortably below the API request
+# size ceiling while remaining far below S3 Vectors' count limit.
+API_BATCH_SIZE = 10
 
 
 def load_notes(path: Path | None = None) -> list[dict[str, Any]]:
     source = path or Path(__import__("os").getenv("PUBLISHED_NOTES_PATH", ROOT / "content" / "published_notes.json"))
     raw = json.loads(source.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict) or raw.get("version") != 1 or not isinstance(raw.get("notes"), list):
+    if not isinstance(raw, dict) or set(raw) != {"version", "notes"} or raw.get("version") != 1 or not isinstance(raw.get("notes"), list):
         raise ValueError("Published notes file must use schema version 1 and contain a notes list")
     notes: list[dict[str, Any]] = []
     seen: set[str] = set()
     for value in raw["notes"]:
         if not isinstance(value, dict):
             raise ValueError("Each published note must be an object")
+        if set(value) != {"slug", "title", "date", "category", "summary", "body", "minutes", "sources"}:
+            raise ValueError("Published note has missing or unsupported fields")
         slug = value.get("slug")
         title = value.get("title")
         note_date = value.get("date")
         category = value.get("category")
         summary = value.get("summary")
         body = value.get("body")
+        minutes = value.get("minutes")
         if not isinstance(slug, str) or not KEY_PATTERN.fullmatch(f"note:{slug}"):
             raise ValueError("Every note needs a lowercase, URL-safe slug")
         if slug in seen:
@@ -58,13 +65,15 @@ def load_notes(path: Path | None = None) -> list[dict[str, Any]]:
             raise ValueError(f"Invalid summary for note {slug}")
         if not isinstance(body, str) or not body.strip() or len(body) > MAX_NOTE_CHARS:
             raise ValueError(f"Invalid body for note {slug}")
+        if not isinstance(minutes, int) or isinstance(minutes, bool) or not 1 <= minutes <= 60:
+            raise ValueError(f"Invalid reading time for note {slug}")
         if re.search(r"<\s*/?\s*[a-zA-Z][^>]*>", body):
             raise ValueError(f"Raw HTML is not allowed in note {slug}")
         sources = value.get("sources", [])
         if not isinstance(sources, list) or len(sources) > 20:
             raise ValueError(f"Invalid source list for note {slug}")
         for source_item in sources:
-            if not isinstance(source_item, dict) or not isinstance(source_item.get("label"), str) or len(source_item["label"]) > 180:
+            if not isinstance(source_item, dict) or set(source_item) - {"label", "url", "noteSlug"} or not isinstance(source_item.get("label"), str) or not 1 <= len(source_item["label"].strip()) <= 180:
                 raise ValueError(f"Invalid source in note {slug}")
             link_slug = source_item.get("noteSlug")
             if link_slug is not None and (not isinstance(link_slug, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", link_slug)):
@@ -74,8 +83,14 @@ def load_notes(path: Path | None = None) -> list[dict[str, Any]]:
                 if not isinstance(url, str):
                     raise ValueError(f"Invalid source URL in {slug}")
                 from urllib.parse import urlsplit
+                if len(url) > 2048 or any(ord(char) < 32 for char in url):
+                    raise ValueError(f"Invalid source URL in {slug}")
                 parsed = urlsplit(url)
-                if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+                try:
+                    port = parsed.port
+                except ValueError as exc:
+                    raise ValueError(f"Invalid source URL port in {slug}") from exc
+                if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or (port is not None and not 1 <= port <= 65535):
                     raise ValueError(f"Source URLs must be credential-free HTTPS in {slug}")
         notes.append({
             "slug": slug,
@@ -84,8 +99,11 @@ def load_notes(path: Path | None = None) -> list[dict[str, Any]]:
             "category": category,
             "summary": summary.strip(),
             "body": body.strip(),
+            "minutes": minutes,
             "sources": sources,
         })
+        if len(notes) > MAX_NOTES:
+            raise ValueError(f"Published notes exceed the {MAX_NOTES} note safety limit")
     known = {note["slug"] for note in notes}
     for note in notes:
         for source_item in note["sources"]:
@@ -99,7 +117,7 @@ def note_text(note: dict[str, Any]) -> str:
 
 
 def revision(note: dict[str, Any]) -> str:
-    normalized = {key: note[key] for key in ("slug", "title", "date", "category", "summary", "body", "sources")}
+    normalized = {key: note[key] for key in ("slug", "title", "date", "category", "summary", "body", "minutes", "sources")}
     return hashlib.sha256(json.dumps(normalized, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
@@ -111,7 +129,7 @@ def vector_item(note: dict[str, Any], embedding: list[float]) -> dict[str, Any]:
         "data": {"float32": embedding},
         "metadata": {
             "kind": "field-note", "slug": note["slug"], "title": note["title"],
-            "date": note["date"], "category": note["category"], "revision": rev,
+            "date": note["date"], "category": note["category"], "minutes": note["minutes"], "revision": rev,
             "text": note_text(note), "meta_json": meta_json,
         },
     }
@@ -149,19 +167,31 @@ def get_snapshots(client: Any, keys: list[str]) -> dict[str, dict[str, Any]]:
     return snapshots
 
 
+def put_batches(client: Any, vectors: list[dict[str, Any]]) -> None:
+    for start in range(0, len(vectors), API_BATCH_SIZE):
+        client.put_vectors(vectorBucketName=EXPECTED_BUCKET, indexName=EXPECTED_INDEX, vectors=vectors[start:start + API_BATCH_SIZE])
+
+
+def delete_batches(client: Any, keys: list[str]) -> None:
+    for start in range(0, len(keys), API_BATCH_SIZE):
+        client.delete_vectors(vectorBucketName=EXPECTED_BUCKET, indexName=EXPECTED_INDEX, keys=keys[start:start + API_BATCH_SIZE])
+
+
 def restore_exact(client: Any, snapshots: dict[str, dict[str, Any]], new_keys: list[str]) -> bool:
     """Best-effort transaction rollback using only exact note-owned keys."""
     if snapshots:
-        client.put_vectors(vectorBucketName=EXPECTED_BUCKET, indexName=EXPECTED_INDEX, vectors=list(snapshots.values()))
+        put_batches(client, list(snapshots.values()))
     if new_keys:
-        client.delete_vectors(vectorBucketName=EXPECTED_BUCKET, indexName=EXPECTED_INDEX, keys=new_keys)
+        delete_batches(client, new_keys)
     check = get_snapshots(client, list(snapshots) + new_keys)
     return all(check.get(key) == snapshots.get(key) for key in snapshots) and all(key not in check for key in new_keys)
 
 
-def sync_notes(notes: list[dict[str, Any]], *, apply: bool = False, client: Any = None, embedder=None) -> dict[str, int]:
+def sync_notes(notes: list[dict[str, Any]], *, apply: bool = False, confirm_prune: bool = False, client: Any = None, embedder=None) -> dict[str, Any]:
+    if len(notes) > MAX_NOTES:
+        raise ValueError(f"Published notes exceed the {MAX_NOTES} note safety limit")
     if not apply:
-        return {"published": len(notes), "upserts": len(notes), "deletes": 0}
+        return {"published": len(notes), "upserts": len(notes), "deletes": 0, "stale": 0, "upsert_keys": [f"note:{note['slug']}" for note in notes], "delete_keys": []}
     import os
     if os.getenv("S3_VECTOR_BUCKET", EXPECTED_BUCKET) != EXPECTED_BUCKET or os.getenv("S3_VECTOR_INDEX", EXPECTED_INDEX) != EXPECTED_INDEX:
         raise ValueError("This indexer is restricted to the dedicated Field Notes bucket and index")
@@ -187,6 +217,7 @@ def sync_notes(notes: list[dict[str, Any]], *, apply: bool = False, client: Any 
         if key in existing and key not in owned:
             raise ValueError("A target note key exists but is not marked as Field Notes; refusing to overwrite it")
     stale_keys = sorted(set(owned) - desired_keys)
+    delete_keys = stale_keys if confirm_prune else []
     current_keys = sorted(desired_keys & set(owned))
     current_snapshots = get_snapshots(client, current_keys + stale_keys)
     if set(current_snapshots) != set(current_keys + stale_keys):
@@ -200,19 +231,28 @@ def sync_notes(notes: list[dict[str, Any]], *, apply: bool = False, client: Any 
         embedding = embedder(note_text(note))
         if not isinstance(embedding, list) or len(embedding) != 1024 or any(not isinstance(value, (int, float)) for value in embedding):
             raise ValueError(f"Embedding validation failed for {note['slug']}")
-        to_upsert.append(vector_item(note, embedding))
-    summary = {"published": len(notes), "upserts": len(to_upsert), "deletes": len(stale_keys)}
-    if not to_upsert and not stale_keys:
+        item = vector_item(note, embedding)
+        if len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 100_000:
+            raise ValueError(f"Vector payload is too large for {note['slug']}")
+        to_upsert.append(item)
+    summary = {"published": len(notes), "upserts": len(to_upsert), "deletes": len(delete_keys), "stale": len(stale_keys), "upsert_keys": [item["key"] for item in to_upsert], "delete_keys": delete_keys}
+    if not to_upsert and not delete_keys:
         return summary
+    attempted_put_keys: list[str] = []
+    attempted_delete_keys: list[str] = []
     try:
-        if to_upsert:
-            client.put_vectors(vectorBucketName=EXPECTED_BUCKET, indexName=EXPECTED_INDEX, vectors=to_upsert)
-        if stale_keys:
-            client.delete_vectors(vectorBucketName=EXPECTED_BUCKET, indexName=EXPECTED_INDEX, keys=stale_keys)
+        for start in range(0, len(to_upsert), API_BATCH_SIZE):
+            batch = to_upsert[start:start + API_BATCH_SIZE]
+            attempted_put_keys.extend(item["key"] for item in batch)
+            client.put_vectors(vectorBucketName=EXPECTED_BUCKET, indexName=EXPECTED_INDEX, vectors=batch)
+        for start in range(0, len(delete_keys), API_BATCH_SIZE):
+            batch = delete_keys[start:start + API_BATCH_SIZE]
+            attempted_delete_keys.extend(batch)
+            client.delete_vectors(vectorBucketName=EXPECTED_BUCKET, indexName=EXPECTED_INDEX, keys=batch)
         # Read back only the exact keys this sync intended to change. A successful
         # SDK response alone does not prove the persisted revision or deletion.
-        changed_keys = [item["key"] for item in to_upsert]
-        expected_absent = stale_keys
+        changed_keys = attempted_put_keys
+        expected_absent = attempted_delete_keys
         if changed_keys or expected_absent:
             verified = get_snapshots(client, changed_keys + expected_absent)
             expected = {item["key"]: item for item in to_upsert}
@@ -223,16 +263,25 @@ def sync_notes(notes: list[dict[str, Any]], *, apply: bool = False, client: Any 
     except Exception:
         try:
             # First read exact target keys to resolve an uncertain mutation outcome.
-            changed_keys = [item["key"] for item in to_upsert]
-            after = get_snapshots(client, changed_keys + stale_keys)
-            old_for_rollback = {key: snapshots[key] for key in snapshots if key in changed_keys or key in stale_keys and key not in after}
-            newly_added = [key for key in changed_keys if key not in snapshots and key in after]
+            after = get_snapshots(client, attempted_put_keys + attempted_delete_keys)
+            old_for_rollback: dict[str, dict[str, Any]] = {}
+            newly_added: list[str] = []
+            for key in attempted_put_keys:
+                current = after.get(key)
+                previous = snapshots.get(key)
+                if previous is not None and current != previous:
+                    old_for_rollback[key] = previous
+                elif previous is None and current is not None:
+                    newly_added.append(key)
+            for key in attempted_delete_keys:
+                if key not in after:
+                    old_for_rollback[key] = snapshots[key]
             # Restore any old values and remove only new keys that were observed.
             if old_for_rollback or newly_added:
                 if old_for_rollback:
-                    client.put_vectors(vectorBucketName=EXPECTED_BUCKET, indexName=EXPECTED_INDEX, vectors=list(old_for_rollback.values()))
+                    put_batches(client, list(old_for_rollback.values()))
                 if newly_added:
-                    client.delete_vectors(vectorBucketName=EXPECTED_BUCKET, indexName=EXPECTED_INDEX, keys=newly_added)
+                    delete_batches(client, newly_added)
                 check = get_snapshots(client, list(old_for_rollback) + newly_added)
                 if any(check.get(key) != snapshots[key] for key in old_for_rollback) or any(key in check for key in newly_added):
                     raise RuntimeError("exact-key rollback state did not match its snapshot")
@@ -245,14 +294,17 @@ def sync_notes(notes: list[dict[str, Any]], *, apply: bool = False, client: Any 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Index published Field Notes only; dry-run unless --apply is supplied.")
     parser.add_argument("--apply", action="store_true", help="write vectors in the dedicated Field Notes index")
+    parser.add_argument("--confirm-prune", action="store_true", help="explicitly authorize deletion of stale owned note keys; requires --apply")
     args = parser.parse_args()
+    if args.confirm_prune and not args.apply:
+        parser.error("--confirm-prune requires --apply")
     notes = load_notes()
     if args.apply:
-        summary = sync_notes(notes, apply=True)
-        print(f"Applied published Field Notes sync: {summary['upserts']} upsert(s), {summary['deletes']} owned stale vector(s) deleted.")
+        summary = sync_notes(notes, apply=True, confirm_prune=args.confirm_prune)
+        print(f"Applied published Field Notes sync: upsert keys={summary['upsert_keys']}; stale owned keys={summary['stale']}; deleted keys={summary['delete_keys']}.")
     else:
         summary = sync_notes(notes)
-        print(f"Dry run: {summary['published']} published note(s) are eligible; no AWS calls or writes were made. Use --apply to sync the dedicated index.")
+        print(f"Dry run: exact upsert keys={summary['upsert_keys']}; no AWS calls or writes were made. Use --apply to upsert; stale deletions require the separate --confirm-prune flag.")
 
 
 if __name__ == "__main__":
