@@ -9,13 +9,13 @@ import types
 from pathlib import Path
 
 from deploy.package_lambda import ROOT, build_package
-from deploy.validate_template import load_template, validate_artifact_controls, validate_template
+from deploy.check_artifact_bucket import verify_bucket
+from deploy.validate_template import load_template, validate_template
 
 
 def test_sam_template_has_scoped_runtime_and_guardrail_controls():
     template = load_template()
     assert validate_template(template) == []
-    assert validate_artifact_controls() == []
     resources = template["Resources"]
     statements = resources["AssistantExecutionRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
     actions = {action for statement in statements for action in ([statement["Action"]] if isinstance(statement.get("Action"), str) else statement.get("Action", []))}
@@ -24,6 +24,7 @@ def test_sam_template_has_scoped_runtime_and_guardrail_controls():
     assert "s3vectors:DeleteVectors" not in actions
     assert "iam:*" not in actions
     assert resources["BedrockGuardrailVersion"]["Type"] == "AWS::Bedrock::GuardrailVersion"
+    assert not any(resource.get("Type") == "AWS::S3::Bucket" for resource in resources.values())
     assert resources["AssistantFunction"]["Properties"]["Environment"]["Variables"]["BEDROCK_GUARDRAIL_REQUIRED"] == "true"
     daily_limit = template["Parameters"]["DailyRequestLimit"]
     assert (daily_limit["Default"], daily_limit["MinValue"], daily_limit["MaxValue"]) == (5, 1, 20)
@@ -34,6 +35,7 @@ def test_sam_template_has_scoped_runtime_and_guardrail_controls():
     version_ref = resources["BedrockGuardrailVersion"]["Properties"]["GuardrailIdentifier"]
     assert version_ref == {"Fn::GetAtt":["BedrockGuardrail","GuardrailId"]}
     assert resources["BedrockGuardrailVersion"]["Type"] == "AWS::Bedrock::GuardrailVersion"
+    assert not any(resource.get("Type") == "AWS::S3::Bucket" for resource in resources.values())
     variables = resources["AssistantFunction"]["Properties"]["Environment"]["Variables"]
     assert variables["BEDROCK_GUARDRAIL_ID"] == {"Fn::GetAtt":["BedrockGuardrailVersion","GuardrailId"]}
     assert variables["BEDROCK_GUARDRAIL_VERSION"] == {"Fn::GetAtt":["BedrockGuardrailVersion","Version"]}
@@ -43,6 +45,77 @@ def test_sam_template_has_scoped_runtime_and_guardrail_controls():
     pii = resources["BedrockGuardrail"]["Properties"]["SensitiveInformationPolicyConfig"]["PiiEntitiesConfig"]
     assert all(item["InputAction"] == "BLOCK" and item["OutputAction"] == "BLOCK" for item in pii)
     assert "NAME" not in {item["Type"] for item in pii}
+
+
+def test_sam_config_requires_existing_bucket_and_never_resolves_or_creates_one():
+    config = (ROOT / "samconfig.example.toml").read_text(encoding="utf-8")
+    assert "REPLACE_WITH_VERIFIED_EXISTING_PRIVATE_AP_SOUTH_1_BUCKET" in config
+    assert "resolve_s3" not in config
+    assert "s3_prefix = \"sam-artifacts/portfolio-rag\"" in config
+
+
+def test_artifact_bucket_checker_reads_only_named_bucket_security_metadata():
+    class FakeS3:
+        def __init__(self):
+            self.calls = []
+
+        def get_bucket_location(self, **kwargs):
+            self.calls.append(("location", kwargs))
+            return {"LocationConstraint": "ap-south-1"}
+
+        def get_bucket_encryption(self, **kwargs):
+            self.calls.append(("encryption", kwargs))
+            return {"ServerSideEncryptionConfiguration": {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]}}
+
+        def get_public_access_block(self, **kwargs):
+            self.calls.append(("public_access", kwargs))
+            return {"PublicAccessBlockConfiguration": {key: True for key in ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets")}}
+
+        def get_bucket_policy_status(self, **kwargs):
+            self.calls.append(("policy_status", kwargs))
+            return {"PolicyStatus": {"IsPublic": False}}
+
+    client = FakeS3()
+    result = verify_bucket(client, "portfolio-artifacts-ap-south-1")
+    assert result["region"] == "ap-south-1" and result["default_encryption"] == ["AES256"]
+    assert result["all_public_access_blocks"] is True and result["bucket_policy_public"] is False
+    assert result["objects_listed"] is False
+    assert [name for name, _ in client.calls] == ["location", "encryption", "public_access", "policy_status"]
+    assert all(args == {"Bucket": "portfolio-artifacts-ap-south-1"} for _, args in client.calls)
+
+
+def test_artifact_bucket_checker_rejects_region_and_public_controls():
+    class FakeS3:
+        region = "us-east-1"
+        is_public = False
+        block_all = True
+
+        def get_bucket_location(self, **kwargs):
+            return {"LocationConstraint": self.region}
+
+        def get_bucket_encryption(self, **kwargs):
+            return {"ServerSideEncryptionConfiguration": {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]}}
+
+        def get_public_access_block(self, **kwargs):
+            flags = ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets")
+            return {"PublicAccessBlockConfiguration": {key: self.block_all for key in flags}}
+
+        def get_bucket_policy_status(self, **kwargs):
+            return {"PolicyStatus": {"IsPublic": self.is_public}}
+
+    import pytest
+
+    client = FakeS3()
+    with pytest.raises(ValueError, match="ap-south-1"):
+        verify_bucket(client, "portfolio-artifacts-ap-south-1")
+    client.region = "ap-south-1"
+    client.block_all = False
+    with pytest.raises(ValueError, match="public-access blocks"):
+        verify_bucket(client, "portfolio-artifacts-ap-south-1")
+    client.block_all = True
+    client.is_public = True
+    with pytest.raises(ValueError, match="non-public"):
+        verify_bucket(client, "portfolio-artifacts-ap-south-1")
 
 
 def test_template_validator_rejects_wildcard_cors_and_unguarded_chat():

@@ -9,14 +9,14 @@ From the backend repository root:
 ```sh
 python deploy/package_lambda.py
 python deploy/validate_template.py
-cfn-lint -t template.json deploy/artifact-bucket.template.json
+cfn-lint -t template.json
 sam validate --template-file template.json --region ap-south-1 --lint
 sam build --template-file template.json
 ```
 
 `package_lambda.py` copies only the API modules, the public résumé projection, the published-note manifest, the note schema helper, and the pinned Lambda dependency lock into `deploy/build/lambda-src`. It prints a deterministic hash over sorted file hashes. `deploy/build/` and `.aws-sam/` are ignored by Git. The package builder removes any `__pycache__` and `.pyc` files before writing its manifest. SAM build installs the pinned dependencies in `requirements-lambda.txt`; no AWS access is required for the local build.
 
-The first deploy is deliberately not automated here. `deploy/artifact-bucket.template.json` describes the deterministic `portfolio-field-notes-deploy-402116777353-ap-south-1` bucket with SSE-S3 encryption, bucket-owner-enforced ownership, all public-access blocks, a 30-day artifact lifecycle, and seven-day incomplete-multipart cleanup. `deploy/artifact-uploader-policy.json` is an identity policy for a separate deployment principal; it scopes bucket discovery to that bucket and object operations to the `sam-artifacts/*` prefix. Do not attach it to the Lambda runtime role. The bucket does not exist because this template has not been applied. Review the deployment identity and both stack change sets before executing either. `samconfig.example.toml` uses this fixed bucket and does not use `--resolve-s3`. Do not put credentials in SAM parameters or config.
+The first deploy is deliberately not automated here. The SAM package requires a verified existing private general-purpose bucket in `ap-south-1`. The `s3_bucket` entry in `samconfig.example.toml` is an explicit placeholder. Do not use the S3 Vectors bucket or the public portfolio asset bucket. No bucket is created or modified by this package, and `--resolve-s3` is not used. The read-only checker below verifies only the named bucket's region, default encryption, all four bucket public-access block flags, and policy public status; it never lists bucket names or objects. The SAM deployment identity needs bucket metadata read access on that exact bucket and object `GetObject`, `PutObject`, and `AbortMultipartUpload` only under `sam-artifacts/portfolio-rag/*`. Do not attach those permissions to the Lambda runtime role.
 
 ## Stack controls
 
@@ -32,14 +32,16 @@ The first deploy is deliberately not automated here. `deploy/artifact-bucket.tem
 
 No AWS deployment requests were made from this environment. Its effective AWS allowlist currently contains only `bedrock-runtime.ap-south-1.amazonaws.com`, `s3vectors.ap-south-1.amazonaws.com`, `s3vectors.ap-south-1.api.aws`, and `sts.ap-south-1.amazonaws.com`.
 
-For `sam deploy` with the prepared artifact bucket, add these outbound hosts before deployment:
+For a future SAM deploy, add these outbound hosts first:
 
 - `cloudformation.ap-south-1.amazonaws.com` for stack/change-set operations.
-- `s3.ap-south-1.amazonaws.com` and `portfolio-field-notes-deploy-402116777353-ap-south-1.s3.ap-south-1.amazonaws.com` for artifact upload/download.
+- `s3.ap-south-1.amazonaws.com` and the selected existing bucket's exact virtual-host endpoint `<verified-bucket>.s3.ap-south-1.amazonaws.com` for artifact upload/download.
 - `sts.ap-south-1.amazonaws.com` is already allowed for AWS CLI identity/role checks.
-- `pypi.org` and `files.pythonhosted.org` are already present in the environment's effective package-manager allowlist for the local SAM build.
+- `pypi.org` and `files.pythonhosted.org` are already present in the effective package-manager allowlist for local SAM builds.
 
-For a post-deploy HTTP smoke check from this environment, add the exact generated host `<api-id>.execute-api.ap-south-1.amazonaws.com` after the API exists. A direct IAM policy simulation would require `iam.amazonaws.com`, which is not currently allowed; no role exists yet to simulate, so execution-role permission availability could not be verified. CloudFormation performs resource operations service-side; the deployment CLI does not need direct Lambda, DynamoDB, API Gateway, CloudWatch Logs, or Bedrock control-plane egress. No access keys, session tokens, or identity details were read or printed. The bucket and API ID do not exist yet, and this template has not been applied.
+The current environment allowlist does **not** include the regional S3 endpoint. I therefore could not discover or inspect a candidate bucket; no S3 listing, object listing, or bucket metadata call was attempted. No bucket name or upload IAM permission has been verified. If a bucket name is supplied, run `python deploy/check_artifact_bucket.py <bucket-name>`; that check needs `GetBucketLocation`, `GetBucketEncryption`, `GetPublicAccessBlock`, and `GetBucketPolicyStatus` only on that named bucket. It does not list objects.
+
+For a post-deploy HTTP smoke check from this environment, add the exact generated host `<api-id>.execute-api.ap-south-1.amazonaws.com` after the API exists. A direct IAM policy simulation would require `iam.amazonaws.com`, which is not currently allowed; no role exists yet to simulate, so execution-role permission availability could not be verified. CloudFormation performs resource operations service-side; the deployment CLI does not need direct Lambda, DynamoDB, API Gateway, CloudWatch Logs, or Bedrock control-plane egress. No access keys, session tokens, or identity details were read or printed.
 
 ## Change-set commands for a later approved deploy
 
@@ -48,29 +50,22 @@ These commands are a runbook only; none has been executed. The package step is l
 ```sh
 python deploy/package_lambda.py
 python deploy/validate_template.py
-cfn-lint -t template.json deploy/artifact-bucket.template.json
+cfn-lint -t template.json
 sam validate --template-file template.json --region ap-south-1 --lint
 sam build --template-file template.json
 ```
 
 
-The dedicated bucket is a separate stack. Review its exact change set before creating it:
+Verify the existing bucket before staging the SAM change set. The command below is read-only and must use the exact existing bucket name:
 
 ```sh
-aws cloudformation create-change-set --stack-name portfolio-field-notes-deploy-artifacts --change-set-name artifact-bucket-review --change-set-type CREATE --template-body file://deploy/artifact-bucket.template.json --region ap-south-1
-aws cloudformation describe-change-set --stack-name portfolio-field-notes-deploy-artifacts --change-set-name artifact-bucket-review --region ap-south-1 --query '{StackId:StackId,ChangeSetId:ChangeSetId,Status:Status,Changes:Changes[].ResourceChange.{Action:Action,LogicalResourceId:LogicalResourceId,ResourceType:ResourceType,Replacement:Replacement}}'
+python deploy/check_artifact_bucket.py <verified-existing-bucket-name>
 ```
 
-Confirm the stack name is exactly `portfolio-field-notes-deploy-artifacts` and that the only resource change is the dedicated S3 bucket with no public policy. Execute it only after a separate approval:
+If the bucket check passes and its existing deployment-role permissions are confirmed, use that exact bucket name in `--s3-bucket`. After a suitable existing bucket has been verified and its exact hostname allowlisted, stage a SAM change set without execution:
 
 ```sh
-aws cloudformation execute-change-set --stack-name portfolio-field-notes-deploy-artifacts --change-set-name artifact-bucket-review --region ap-south-1
-```
-
-After the artifact bucket has been separately created and its exact hostname allowlisted, stage a SAM change set without execution:
-
-```sh
-sam deploy --template-file template.json --stack-name portfolio-rag --region ap-south-1 --s3-bucket portfolio-field-notes-deploy-402116777353-ap-south-1 --s3-prefix sam-artifacts/portfolio-rag --capabilities CAPABILITY_IAM --parameter-overrides CorsOrigin=https://satya00089.github.io DailyRequestLimit=5 --no-execute-changeset
+sam deploy --template-file template.json --stack-name portfolio-rag --region ap-south-1 --s3-bucket <verified-existing-private-ap-south-1-bucket> --s3-prefix sam-artifacts/portfolio-rag --capabilities CAPABILITY_IAM --parameter-overrides CorsOrigin=https://satya00089.github.io DailyRequestLimit=5 --no-execute-changeset
 ```
 
 Use the exact change-set ARN returned by SAM and review only the named `portfolio-rag` stack:
@@ -79,7 +74,7 @@ Use the exact change-set ARN returned by SAM and review only the named `portfoli
 aws cloudformation describe-change-set --stack-name portfolio-rag --change-set-name <exact-returned-change-set-arn> --query '{StackId:StackId,ChangeSetId:ChangeSetId,Status:Status,Changes:Changes[].ResourceChange.{Action:Action,LogicalResourceId:LogicalResourceId,ResourceType:ResourceType,Replacement:Replacement}}'
 ```
 
-Review every add/modify/replace/delete, the exact stack ID, the CORS origin, and `DailyRequestLimit=5`; reject unexpected resources or replacements. Execution is a separate approved action:
+Review every add/modify/replace/delete, the exact stack ID `portfolio-rag`, the CORS origin, `DailyRequestLimit=5`, and the verified bucket prefix. Reject unexpected resources or replacements. The change set must not create or modify any S3 bucket. Execution is a separate approved action:
 
 ```sh
 aws cloudformation execute-change-set --stack-name portfolio-rag --change-set-name <exact-reviewed-change-set-arn>

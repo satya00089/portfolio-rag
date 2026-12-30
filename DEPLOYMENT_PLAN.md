@@ -2,7 +2,7 @@
 
 This is a review plan only. No AWS resources or policies were created or changed.
 
-The separate SAM/CloudFormation release candidate is in `template.json`; use `python deploy/package_lambda.py`, `python deploy/validate_template.py`, and the local deployment tests before reviewing it. See `deploy/README.md` for stack, egress, IAM, and cost details. The deployment artifact bucket template is `deploy/artifact-bucket.template.json`, with an exact-bucket/prefix uploader policy in `deploy/artifact-uploader-policy.json`. Neither stack has been applied.
+The separate SAM/CloudFormation release candidate is in `template.json`; use `python deploy/package_lambda.py`, `python deploy/validate_template.py`, and the local deployment tests before reviewing it. See `deploy/README.md` for stack, egress, IAM, and cost details. SAM requires a verified existing private general-purpose artifact bucket in `ap-south-1`; the `s3_bucket` field in `samconfig.example.toml` is an explicit placeholder. No bucket is provisioned or modified by this repository.
 
 ## Runtime shape
 

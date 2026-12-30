@@ -3,7 +3,7 @@ version = 0.1
 [default.deploy.parameters]
 stack_name = "portfolio-rag"
 region = "ap-south-1"
-s3_bucket = "portfolio-field-notes-deploy-402116777353-ap-south-1"
+s3_bucket = "REPLACE_WITH_VERIFIED_EXISTING_PRIVATE_AP_SOUTH_1_BUCKET"
 s3_prefix = "sam-artifacts/portfolio-rag"
 capabilities = "CAPABILITY_IAM"
 confirm_changeset = true

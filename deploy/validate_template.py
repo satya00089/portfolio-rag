@@ -73,32 +73,8 @@ def validate_template(template: dict[str, Any]) -> list[str]:
     return errors
 
 
-def validate_artifact_controls(bucket_template_path: Path = ROOT / "deploy" / "artifact-bucket.template.json", policy_path: Path = ROOT / "deploy" / "artifact-uploader-policy.json") -> list[str]:
-    errors: list[str] = []
-    bucket_template = json.loads(Path(bucket_template_path).read_text(encoding="utf-8"))
-    resources = bucket_template.get("Resources", {})
-    bucket = resources.get("DeploymentArtifactBucket", {})
-    properties = bucket.get("Properties", {})
-    expected_name = "portfolio-field-notes-deploy-402116777353-ap-south-1"
-    if bucket.get("Type") != "AWS::S3::Bucket" or properties.get("BucketName") != expected_name: errors.append("artifact bucket must use the dedicated deterministic name")
-    if properties.get("BucketEncryption", {}).get("ServerSideEncryptionConfiguration", [{}])[0].get("ServerSideEncryptionByDefault", {}).get("SSEAlgorithm") != "AES256": errors.append("artifact bucket must use SSE-S3 encryption")
-    expected_block = {"BlockPublicAcls":True,"IgnorePublicAcls":True,"BlockPublicPolicy":True,"RestrictPublicBuckets":True}
-    if properties.get("PublicAccessBlockConfiguration") != expected_block: errors.append("artifact bucket must block all public access")
-    lifecycle = properties.get("LifecycleConfiguration", {}).get("Rules", [])
-    if not any(rule.get("Prefix") == "sam-artifacts/" and rule.get("ExpirationInDays") == 30 and rule.get("AbortIncompleteMultipartUpload", {}).get("DaysAfterInitiation") == 7 for rule in lifecycle): errors.append("artifact lifecycle and multipart cleanup are required")
-    if bucket.get("DeletionPolicy") != "Retain": errors.append("artifact bucket must be retained on stack deletion")
-    policy = json.loads(Path(policy_path).read_text(encoding="utf-8"))
-    statements = policy.get("Statement", [])
-    bucket_arn = "arn:aws:s3:::" + expected_name
-    object_arn = bucket_arn + "/sam-artifacts/*"
-    if any(statement.get("Resource") == "*" for statement in statements): errors.append("artifact uploader policy must not use wildcard resources")
-    if not any(statement.get("Resource") == bucket_arn and set(statement.get("Action", [])) == {"s3:GetBucketLocation","s3:ListBucket"} for statement in statements): errors.append("artifact bucket discovery must be limited to the dedicated bucket")
-    if not any(statement.get("Resource") == object_arn and set(statement.get("Action", [])) == {"s3:PutObject","s3:GetObject","s3:AbortMultipartUpload"} for statement in statements): errors.append("artifact object access must be limited to the SAM prefix")
-    return errors
-
-
 if __name__ == "__main__":
-    errors = validate_template(load_template()) + validate_artifact_controls()
+    errors = validate_template(load_template())
     if errors:
         raise SystemExit("Invalid deployment package: " + "; ".join(errors))
     print("Template invariants passed; no AWS calls were made.")
