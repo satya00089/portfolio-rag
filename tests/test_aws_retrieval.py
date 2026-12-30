@@ -35,6 +35,18 @@ def test_titan_rejects_wrong_dimensions(monkeypatch):
         titan.embed("synthetic question")
 
 
+def test_note_title_terms_route_clear_query_without_field_notes_keyword(monkeypatch):
+    api = importlib.import_module("api.main")
+    note = {
+        "slug": "example-indexing", "title": "Stable Keys and Safe Index Revisions",
+        "category": "Builds", "date": "2025-01-02", "summary": "Deterministic keys and revision hashes keep vector updates safe.",
+        "body": "A safe public example.", "minutes": 4, "sources": [],
+    }
+    monkeypatch.setattr(api, "load_published_notes", lambda: {note["slug"]: note})
+    assert api.notes_are_relevant("How do stable keys make revisions safe?")
+    assert not api.notes_are_relevant("What is the usual weather in Mumbai?")
+
+
 def load_api(monkeypatch, vector_client=None, model_client=None):
     sys.modules.pop("api.main", None)
     api = importlib.import_module("api.main")

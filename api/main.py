@@ -40,6 +40,11 @@ NOTE_INTENT = re.compile(
     r"ai engineering|cloud infrastructure|system design|build notes?)\b",
     re.IGNORECASE,
 )
+NOTE_TERM_STOPWORDS = {
+    "about", "after", "also", "been", "does", "from", "have", "into", "make",
+    "more", "only", "safe", "that", "their", "there", "these", "this", "through",
+    "using", "what", "when", "where", "which", "with", "would", "your",
+}
 PROMPT_ATTACK_PATTERNS = tuple(re.compile(pattern) for pattern in (
     r"\bignore\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|above|system|developer)\s+(?:instructions?|rules?)\b",
     r"\b(?:reveal|print|dump|repeat|disclose|show|expose)\b.{0,80}\b(?:system\s+prompt|hidden\s+prompt|secret|credentials?|api\s+key|access\s+key|token|password|private\s+(?:email|phone|address))\b",
@@ -248,7 +253,35 @@ def load_published_notes() -> dict[str, dict[str, Any]]:
 
 
 def notes_are_relevant(question: str) -> bool:
-    return bool(NOTE_INTENT.search(question))
+    if NOTE_INTENT.search(question):
+        return True
+    question_terms = {
+        term for term in re.findall(r"[a-z0-9]{3,}", normalized_safety_text(question))
+        if term not in NOTE_TERM_STOPWORDS
+    }
+    if not question_terms:
+        return False
+    try:
+        notes = load_published_notes().values()
+    except (OSError, ValueError, TypeError):
+        return False
+    for note in notes:
+        title_terms = {
+            term for term in re.findall(r"[a-z0-9]{3,}", normalized_safety_text(note.get("title", "")))
+            if term not in NOTE_TERM_STOPWORDS
+        }
+        summary_terms = {
+            term for term in re.findall(r"[a-z0-9]{3,}", normalized_safety_text(note.get("summary", "")))
+            if term not in NOTE_TERM_STOPWORDS
+        }
+        # Requiring two shared terms from the title keeps routing deterministic
+        # and narrow while allowing a clear note-title query without a magic
+        # category word such as “journal” or “Field Notes.”
+        if len(question_terms & title_terms) >= 2:
+            return True
+        if len(question_terms & title_terms) >= 1 and len(question_terms & summary_terms) >= 2:
+            return True
+    return False
 
 
 def normalized_safety_text(value: str) -> str:
