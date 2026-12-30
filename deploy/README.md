@@ -1,6 +1,6 @@
 # Portfolio assistant SAM package
 
-This package is a local, reviewable AWS SAM/CloudFormation candidate. It has not been deployed and the stack has not been applied.
+This package is the reviewable AWS SAM/CloudFormation release definition. The first `portfolio-field-notes` stack attempt rolled back before Lambda creation: its explicit concurrency reservation would have left fewer than AWS's required 10 unreserved executions. No API is currently deployed. CloudFormation reports the daily quota table as the only retained stack resource; see the recovery gate below before another deployment.
 
 ## Build and validate locally
 
@@ -16,36 +16,33 @@ sam build --template-file template.json
 
 `package_lambda.py` copies only the API modules, the public résumé projection, the published-note manifest, the note schema helper, and the pinned Lambda dependency lock into `deploy/build/lambda-src`. It prints a deterministic hash over sorted file hashes. `deploy/build/` and `.aws-sam/` are ignored by Git. The package builder removes any `__pycache__` and `.pyc` files before writing its manifest. SAM build installs the pinned dependencies in `requirements-lambda.txt`; no AWS access is required for the local build.
 
-The first deploy is deliberately not automated here. The SAM package requires a verified existing private general-purpose bucket in `ap-south-1`. The `s3_bucket` entry in `samconfig.example.toml` is an explicit placeholder. Do not use the S3 Vectors bucket or the public portfolio asset bucket. No bucket is created or modified by this package, and `--resolve-s3` is not used. The read-only checker below verifies only the named bucket's region, default encryption, all four bucket public-access block flags, and policy public status; it never lists bucket names or objects. The SAM deployment identity needs bucket metadata read access on that exact bucket and object `GetObject`, `PutObject`, and `AbortMultipartUpload` only under `sam-artifacts/portfolio-rag/*`. Do not attach those permissions to the Lambda runtime role.
+Deployment is separate from local packaging. The SAM package does not create or modify an S3 bucket, and `--resolve-s3` is not used. Use a verified private general-purpose bucket in `ap-south-1`; do not use the S3 Vectors bucket or the public portfolio asset bucket. The read-only checker below verifies only the named bucket's region, default encryption, all four bucket public-access block flags, and policy public status; it never lists bucket names or objects. The deployment identity needs metadata read access on that exact bucket and object `GetObject`, `PutObject`, and `AbortMultipartUpload` only under the chosen artifact prefix. Do not attach those permissions to the Lambda runtime role.
 
 ## Stack controls
 
-- Python 3.12 Lambda, Mangum adapter, 30 second timeout, 512 MiB, reserved concurrency 2, and 14 day CloudWatch log retention.
-- API Gateway HTTP API exposes only `GET /api/health` and `POST /api/query`. One exact HTTPS CORS origin is configured. API throttling is 5 requests/second with a burst of 10.
+- Python 3.12 Lambda, Mangum adapter, 30 second timeout, 512 MiB, no explicit reserved concurrency, and 14 day CloudWatch log retention. Leaving reserved concurrency unset preserves the account's unreserved pool; AWS may reject a reservation that would leave fewer than 10 unreserved executions.
+- API Gateway HTTP API exposes only `GET /api/health` and `POST /api/query`. One exact HTTPS CORS origin is configured. Stage throttling is 1 request/second with a burst of 2, alongside the atomic global daily quota (default 5).
 - DynamoDB uses one `pk` string, on-demand billing, TTL on `expiresAt`, and retain-on-stack-delete. `DailyRequestLimit` is a validated stack parameter from 1 through 20, defaults to 5, and drives the conditional atomic UTC-day counter. The 20-request ceiling is available only by explicitly selecting 20. The execution role can only call `UpdateItem` on this table.
 - The runtime role can query the existing `portfolio-field-notes/portfolio-titan-v2` index and read its contract, embed with Titan Text Embeddings V2, invoke GPT-OSS 20B, apply one exact Bedrock Guardrail, and write streams in its own log group. It has no vector write, index-management, IAM, or infrastructure permissions.
 - The Guardrail resource enables high-strength input prompt-attack filtering, medium content filters, and blocks email, phone, and physical-address PII on input and output. Prompt-attack output evaluation is explicitly disabled with `OutputStrength: NONE`, `OutputEnabled: false`, and `OutputAction: NONE`, matching the service's input-only prompt-attack policy. It does not filter `NAME`, so public résumé name facts remain answerable. CloudFormation creates an immutable numeric version; `GetAtt` values for its `GuardrailId` and `Version` populate the function environment. IAM allows GPT-OSS only when `bedrock:GuardrailIdentifier` equals that exact ARN plus numeric version, and explicitly denies missing/mismatched identifiers. Titan has a separate unconditioned embedding permission and is not sent through the chat Guardrail.
 - With a native Guardrail configured, the trusted system instruction stays plain text. Only the bounded evidence and question are separately labeled user-side `guardContent` blocks, with `grounding_source` and `query` qualifiers. Every untrusted evidence and query character is in those guarded blocks.
 - The app fails closed if the daily limiter or numeric Guardrail configuration is missing. It continues to keep public résumé answers direct and static Field Notes available without calling a model.
 
+The daily quota limits admitted valid requests, not raw HTTP traffic. Malformed or oversized bodies are rejected before the DynamoDB limiter and do not invoke Bedrock or S3 Vectors, but requests that reach API Gateway and Lambda can still incur request and execution charges. A valid request after the daily limit reaches Lambda and makes a conditional DynamoDB `UpdateItem`; that rejected check can still incur DynamoDB request billing, while the handler returns 429 before vector or model calls. API Gateway throttling reduces accepted bursts but is not a hard spending ceiling: it does not prevent all ingress or processing cost for traffic that reaches the gateway.
+
+## Failed stack recovery gate
+
+CloudFormation reports stack `portfolio-field-notes` as `ROLLBACK_COMPLETE`. Its only retained resource is DynamoDB table `portfolio-field-notes-daily-quota`, created at `2026-12-30T19:49:49Z`; the Lambda, role, log group, Guardrail, and Guardrail version are `DELETE_COMPLETE`. Do not retry stack creation while the rollback stack exists.
+
+Before cleanup, use an authorized AWS environment to call `DescribeTable` for the exact table name and verify its key, billing mode, TTL, and whether it has data. Then, only after explicit cleanup approval, delete the rollback stack record (the table has `DeletionPolicy: Retain`, so stack deletion preserves it), wait for stack deletion to finish, and delete the exact table only if the read-only check confirms it is empty and unused. Verify its removal before staging the updated template. Do not delete or adopt the retained table without that verification and approval. This workspace currently lacks direct egress to `dynamodb.ap-south-1.amazonaws.com` and `lambda.ap-south-1.amazonaws.com`; the read-only table and Lambda account-concurrency checks were not performed here.
+
 ## Egress needed for a future SAM deploy
 
-No AWS deployment requests were made from this environment. Its effective AWS allowlist currently contains only `bedrock-runtime.ap-south-1.amazonaws.com`, `s3vectors.ap-south-1.amazonaws.com`, `s3vectors.ap-south-1.api.aws`, and `sts.ap-south-1.amazonaws.com`.
-
-For a future SAM deploy, add these outbound hosts first:
-
-- `cloudformation.ap-south-1.amazonaws.com` for stack/change-set operations.
-- `s3.ap-south-1.amazonaws.com` and the selected existing bucket's exact virtual-host endpoint `<verified-bucket>.s3.ap-south-1.amazonaws.com` for artifact upload/download.
-- `sts.ap-south-1.amazonaws.com` is already allowed for AWS CLI identity/role checks.
-- `pypi.org` and `files.pythonhosted.org` are already present in the effective package-manager allowlist for local SAM builds.
-
-The current environment allowlist does **not** include the regional S3 endpoint. I therefore could not discover or inspect a candidate bucket; no S3 listing, object listing, or bucket metadata call was attempted. No bucket name or upload IAM permission has been verified. If a bucket name is supplied, run `python deploy/check_artifact_bucket.py <bucket-name>`; that check needs `GetBucketLocation`, `GetBucketEncryption`, `GetPublicAccessBlock`, and `GetBucketPolicyStatus` only on that named bucket. It does not list objects.
-
-For a post-deploy HTTP smoke check from this environment, add the exact generated host `<api-id>.execute-api.ap-south-1.amazonaws.com` after the API exists. A direct IAM policy simulation would require `iam.amazonaws.com`, which is not currently allowed; no role exists yet to simulate, so execution-role permission availability could not be verified. CloudFormation performs resource operations service-side; the deployment CLI does not need direct Lambda, DynamoDB, API Gateway, CloudWatch Logs, or Bedrock control-plane egress. No access keys, session tokens, or identity details were read or printed.
+CloudFormation and the regional S3 endpoint are required for change sets and artifact upload. Regional path-style S3 requests use `s3.ap-south-1.amazonaws.com`; do not bypass an enforced network restriction. The exact generated API host is needed for post-deploy smoke checks. Direct `DescribeTable` and Lambda account-concurrency checks require `dynamodb.ap-south-1.amazonaws.com` and `lambda.ap-south-1.amazonaws.com`; those hosts are not currently in this workspace's effective allowlist.
 
 ## Change-set commands for a later approved deploy
 
-These commands are a runbook only; none has been executed. The package step is local:
+After the retained table has been verified and cleanup is explicitly approved, these commands prepare a later change set; do not run deployment commands before that gate:
 
 ```sh
 python deploy/package_lambda.py
@@ -65,7 +62,7 @@ python deploy/check_artifact_bucket.py <verified-existing-bucket-name>
 If the bucket check passes and its existing deployment-role permissions are confirmed, use that exact bucket name in `--s3-bucket`. After a suitable existing bucket has been verified and its exact hostname allowlisted, stage a SAM change set without execution:
 
 ```sh
-sam deploy --template-file template.json --stack-name portfolio-rag --region ap-south-1 --s3-bucket <verified-existing-private-ap-south-1-bucket> --s3-prefix sam-artifacts/portfolio-rag --capabilities CAPABILITY_IAM --parameter-overrides CorsOrigin=https://satya00089.github.io DailyRequestLimit=5 --no-execute-changeset
+sam deploy --template-file template.json --stack-name portfolio-field-notes --region ap-south-1 --s3-bucket <verified-private-ap-south-1-bucket> --s3-prefix portfolio --capabilities CAPABILITY_IAM --parameter-overrides CorsOrigin=https://satya00089.github.io DailyRequestLimit=5 --no-execute-changeset
 ```
 
 Use the exact change-set ARN returned by SAM and review only the named `portfolio-rag` stack:
@@ -74,10 +71,10 @@ Use the exact change-set ARN returned by SAM and review only the named `portfoli
 aws cloudformation describe-change-set --stack-name portfolio-rag --change-set-name <exact-returned-change-set-arn> --query '{StackId:StackId,ChangeSetId:ChangeSetId,Status:Status,Changes:Changes[].ResourceChange.{Action:Action,LogicalResourceId:LogicalResourceId,ResourceType:ResourceType,Replacement:Replacement}}'
 ```
 
-Review every add/modify/replace/delete, the exact stack ID `portfolio-rag`, the CORS origin, `DailyRequestLimit=5`, and the verified bucket prefix. Reject unexpected resources or replacements. The change set must not create or modify any S3 bucket. Execution is a separate approved action:
+Review every add/modify/replace/delete, the exact stack ID `portfolio-field-notes`, the CORS origin, `DailyRequestLimit=5`, and the verified bucket prefix. Reject unexpected resources or replacements. The change set must not create or modify any S3 bucket. Execution is a separate approved action:
 
 ```sh
-aws cloudformation execute-change-set --stack-name portfolio-rag --change-set-name <exact-reviewed-change-set-arn>
+aws cloudformation execute-change-set --stack-name portfolio-field-notes --change-set-name <exact-reviewed-change-set-arn>
 ```
 
 ## Guardrail variable cost estimate
