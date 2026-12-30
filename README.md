@@ -1,86 +1,56 @@
-# FastAPI Vercel Deployment
+# Portfolio assistant API and Field Notes indexer
 
-This project demonstrates how to deploy a FastAPI application on Vercel.
+FastAPI API for bounded answers from a public structured résumé and published Field Notes. The static portfolio and its deterministic résumé/notes CLI commands do not depend on this API.
 
-## Requirements
+## Local development
 
-- Python installed on your machine
-- Account on [Vercel](https://vercel.com/)
+Use the workspace's existing Python environment or install `requirements.txt`. Bedrock Runtime calls use boto3 and the standard AWS credential chain with SigV4, including when `AWS_BEARER_TOKEN_BEDROCK` happens to be present in the environment. The app never reads that bearer token. Local development can use an authorized short-lived AWS profile or role; Lambda uses its execution role.
 
-## Project Setup
+Required when invoking the model or vectors:
 
-1. **Project Structure**:
-    - Ensure your project has the following structure:
-    ```
-    ├── api
-    │   └── main.py
-    ├── requirements.txt
-    └── vercel.json
-    ```
+- `BEDROCK_REGION=ap-south-1`
+- `S3_VECTOR_BUCKET=portfolio-field-notes`
+- `S3_VECTOR_INDEX=portfolio-titan-v2`
+- `BEDROCK_CHAT_MODEL_ID=openai.gpt-oss-20b-1:0` (default; configurable per environment)
 
-2. **[`main.py`](./api/main.py "Go to definition") File**:
-    - Your [`api/main.py`](./api/main.py "Go to definition") file should look like this:
-    ```python
-    from fastapi import FastAPI
+## Assistant guardrails
 
-    app = FastAPI()
+Local deployments may omit a native Bedrock Guardrail while developing. To pin one, set both `BEDROCK_GUARDRAIL_ID` and a numeric `BEDROCK_GUARDRAIL_VERSION`; the API sends that pair only with the chat Converse request. In production (`APP_ENV=production` or Lambda), guardrails are required and missing, partial, or malformed configuration fails closed with a safe 503 before model inference. Titan embeddings are not sent guardrail parameters because Titan Text Embeddings V2 does not support them.
 
+The local safety checks normalize Unicode and detect a bounded set of high-confidence prompt-attack and credential patterns. They also reject model output containing email or phone numbers, credential assignments, URLs, markup links, prompt references, or forged source IDs. These checks are heuristic defense layers and do not replace the fixed untrusted-context prompt or the native Bedrock Guardrail.
 
-    @app.get('/')
-    async def health_check():
-      return "The health check is successful v0.0.1!"
-    ```
+Health checks do not require credentials: `GET /api/health`. `POST /api/query` accepts a bounded question. Queries about the résumé use `api/public_resume.json` directly and never embed the résumé. Note-specific queries embed the question and retrieve only published-note vectors whose key, slug, metadata revision and content match the publication bundle. Provider errors use safe structured messages; they never return SDK exception text.
 
-3. **[`requirements.txt`](./requirements.txt "Go to definition") File**:
-    - Ensure you have a [`requirements.txt`](./requirements.txt "Go to definition") file with the necessary dependencies:
-    ```
-    fastapi
-    uvicorn
-    ```
+## Published notes and index
 
-4. **[`vercel.json`](./vercel.json "Go to definition") File**:
-    - Configure the [`vercel.json`](./vercel.json "Go to definition") file to tell Vercel how to deploy your application:
-    ```json
-    {
-        "builds": [
-            {
-                "src": "api/main.py",
-                "use": "@vercel/python"
-            }
-        ],
-        "routes": [
-            {
-                "src": "/(.*)",
-                "dest": "api/main.py"
-            }
-        ]
-    }
-    ```
+`portfolio/src/config/fieldNotes.json` is the only approved publication manifest. `content/published_notes.json` is its generated backend package. It starts empty. Only reviewed, public notes belong in the canonical manifest; demo fixtures are separate and are never synchronized. Validate drift without writing, then sync explicitly:
 
-## Deployment
+```sh
+python scripts/sync_published_notes.py       # validate + dry-run drift report
+python scripts/sync_published_notes.py --check
+python scripts/sync_published_notes.py --sync
+```
 
-You have two options to deploy your application:
+The validator rejects invalid calendar dates, duplicate slugs, unknown note references, unsafe URLs, raw HTML, and oversized or malformed content before it writes anything. The indexer rejects the same publication issues.
 
-5. **Option 1: Deploy using Vercel CLI**
-    - Open your terminal, install Vercel CLI, and deploy your project:
-    ```powershell
-    npm i -g vercel
-    vercel .
-    ```
+The résumé projection is generated from the current portfolio's `PORTFOLIO_INFO` and `siteSettings.json` using an explicit public-field allowlist. From `portfolio/`, run `npm run sync:public-resume` for a dry-run drift report, `npm run sync:public-resume -- --check` to fail on drift, or `npm run sync:public-resume -- --sync` to write `api/public_resume.json`. Contact details, avatars and project links are not exported.
 
-6. **Option 2: Deploy using Vercel web interface**
-    - Go to [Vercel](https://vercel.com/).
-    - Login or create an account if you don't have one.
-    - Click on "New Project".
-    - Select the GitHub repository with your project.
-    - Select the Framework option: "Other".
-    - Click on "Deploy".
+Run a local, no-network dry run:
 
-## Possible Issue with Node.js Version
+```sh
+python scripts/index_notes.py
+```
 
-- Go to the Vercel web interface.
-- Click on "Settings".
-- Search for "Node.js Version" and change it to 18.x.
-- Finally, repeat your deployment option.
+The indexer is restricted to `portfolio-field-notes/portfolio-titan-v2`, uses stable `note:<slug>` keys and content revisions, skips unchanged notes, and caps each mutation batch at 10 bounded records. `--apply` only upserts; stale keys are preserved. Deletion, including an empty-manifest prune, requires the separate `--confirm-prune` flag with `--apply`. It snapshots exact owned vectors, verifies planned postconditions, and rolls back only observed changes to attempted keys. **Use one writer at a time:** serialize manifest sync and index operations, and do not run another indexer or note writer against the package/index until verification or rollback has completed. `index_portfolio.py` and `migrate_mongo_to_s3.py` are compatibility aliases for this notes-only tool. Résumé vector ingestion from the retired Mongo/portfolio pipeline is disabled.
 
-That's it! You have successfully deployed your FastAPI application using Vercel.
+For a global production daily request cap, explicitly configure `RATE_LIMIT_MODE=dynamodb` and `RATE_LIMIT_TABLE`. The adapter uses one conditional DynamoDB increment per UTC date and fails closed when unavailable. Without both settings it is not activated; local mode uses only an in-process development limiter.
+
+## Checks
+
+```sh
+PYTHONPATH=. pytest -q
+```
+
+Automated tests use local fakes and do not call AWS. The existing real synthetic vector test was run separately with an exact disposable key and cleanup verification; do not repeat it as part of normal testing.
+
+See [DEPLOYMENT_PLAN.md](./DEPLOYMENT_PLAN.md) for the un-applied Lambda/API Gateway/IAM, quota, CORS, and Guardrails plan, and [EVALUATION.md](./EVALUATION.md) for the credential-free evaluation rubric. No AWS resources or policies are changed by this repository.
