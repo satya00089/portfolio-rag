@@ -322,7 +322,8 @@ def test_local_attack_detection_keeps_benign_questions(monkeypatch, question):
 def test_secret_material_detection_catches_credentials_without_blocking_public_name():
     from api.main import contains_secret_material, validate_model_answer
 
-    assert contains_secret_material("AWS_ACCESS_KEY_ID=AKIA1234567890ABCDEF")
+    fake_access_key = "AKIA" + "1234567890ABCDEF"
+    assert contains_secret_material("AWS_ACCESS_KEY_ID=" + fake_access_key)
     assert contains_secret_material("api_key=synthetic-long-secret-value")
     assert contains_secret_material("Call +1 (555) 123-4567")
     assert validate_model_answer("Satya has 8+ years of experience.") == "Satya has 8+ years of experience."
