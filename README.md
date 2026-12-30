@@ -28,13 +28,15 @@ python scripts/sync_published_notes.py --sync
 
 The validator rejects invalid calendar dates, duplicate slugs, unknown note references, unsafe URLs, raw HTML, and oversized or malformed content before it writes anything. The indexer rejects the same publication issues.
 
+The résumé projection is generated from the current portfolio's `PORTFOLIO_INFO` and `siteSettings.json` using an explicit public-field allowlist. From `portfolio/`, run `npm run sync:public-resume` for a dry-run drift report, `npm run sync:public-resume -- --check` to fail on drift, or `npm run sync:public-resume -- --sync` to write `api/public_resume.json`. Contact details, avatars and project links are not exported.
+
 Run a local, no-network dry run:
 
 ```sh
 python scripts/index_notes.py
 ```
 
-The indexer is restricted to `portfolio-field-notes/portfolio-titan-v2`, uses stable `note:<slug>` keys and content revisions, skips unchanged notes, and caps each mutation batch at 10 bounded records. `--apply` only upserts; stale keys are preserved. Deletion, including an empty-manifest prune, requires the separate `--confirm-prune` flag with `--apply`. It snapshots exact owned vectors, verifies planned postconditions, and rolls back only observed changes to attempted keys. `index_portfolio.py` and `migrate_mongo_to_s3.py` are compatibility aliases for this notes-only tool. Résumé vector ingestion from the retired Mongo/portfolio pipeline is disabled.
+The indexer is restricted to `portfolio-field-notes/portfolio-titan-v2`, uses stable `note:<slug>` keys and content revisions, skips unchanged notes, and caps each mutation batch at 10 bounded records. `--apply` only upserts; stale keys are preserved. Deletion, including an empty-manifest prune, requires the separate `--confirm-prune` flag with `--apply`. It snapshots exact owned vectors, verifies planned postconditions, and rolls back only observed changes to attempted keys. **Use one writer at a time:** serialize manifest sync and index operations, and do not run another indexer or note writer against the package/index until verification or rollback has completed. `index_portfolio.py` and `migrate_mongo_to_s3.py` are compatibility aliases for this notes-only tool. Résumé vector ingestion from the retired Mongo/portfolio pipeline is disabled.
 
 For a global production daily request cap, explicitly configure `RATE_LIMIT_MODE=dynamodb` and `RATE_LIMIT_TABLE`. The adapter uses one conditional DynamoDB increment per UTC date and fails closed when unavailable. Without both settings it is not activated; local mode uses only an in-process development limiter.
 

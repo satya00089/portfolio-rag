@@ -9,6 +9,7 @@ This is a review plan only. No AWS resources or policies were created or changed
 - Set `BEDROCK_AUTH_MODE=iam` in Lambda and omit `AWS_BEARER_TOKEN_BEDROCK`. The runtime uses the Lambda execution role with Bedrock Runtime SDK calls. Local development can keep the existing API-key path.
 - Keep staging and live functions, API IDs, environment variables, logs, and deployment approvals separate. Both point only at the named portfolio bucket/index unless a future reviewed staging index is explicitly provisioned.
 - The public API reads a bounded public résumé JSON file directly. The vector index contains published note content only. `portfolio/src/config/fieldNotes.json` is the sole approved publication manifest. Run `python scripts/sync_published_notes.py --check` for drift or `--sync` to produce the backend package. The sync validator reads neither demo fixtures nor drafts and preserves exact validated content/revision parity.
+- `api/public_resume.json` is projected from the portfolio's live `PORTFOLIO_INFO` and `siteSettings.json` by `npm run sync:public-resume` in the portfolio repo. The exporter allowlists public résumé fields and excludes contact/private data, images, links, and the HaveToCome project. Use `--check` in a no-write mode and `--sync` only after reviewing its allowlist.
 
 ## Network and IAM scope
 
@@ -31,7 +32,7 @@ Attach a dedicated Lambda execution role with no write permissions in the query 
 
 ## Index publication
 
-`python scripts/sync_published_notes.py` is a no-write validation/dry run; `--check` fails on source/package drift and `--sync` copies only the approved portfolio manifest into the backend package after full schema validation. `python scripts/index_notes.py` is a no-network dry run. `--apply` upserts only; stale owned keys are preserved unless the separate `--confirm-prune` flag is also supplied. The indexer uses bounded 10-record API batches and payload-size checks, stable `note:<slug>` keys and revisions, snapshots exact owned keys, verifies planned postconditions, and rolls back only observed changes to attempted keys. Do not run it as part of hosted CI or deployment.
+`python scripts/sync_published_notes.py` is a no-write validation/dry run; `--check` fails on source/package drift and `--sync` copies only the approved portfolio manifest into the backend package after full schema validation. `python scripts/index_notes.py` is a no-network dry run. `--apply` upserts only; stale owned keys are preserved unless the separate `--confirm-prune` flag is also supplied. The indexer uses bounded 10-record API batches and payload-size checks, stable `note:<slug>` keys and revisions, snapshots exact owned keys, verifies planned postconditions, and rolls back only observed changes to attempted keys. **Use a single writer:** run manifest sync and index publication sequentially, and keep all other note/index writers stopped until verification or rollback completes. Do not run it as part of hosted CI or deployment.
 
 ## Review sources
 
