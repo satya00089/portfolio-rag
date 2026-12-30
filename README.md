@@ -43,7 +43,7 @@ python scripts/index_notes.py
 
 The indexer is restricted to `portfolio-field-notes/portfolio-titan-v2`, uses stable `note:<slug>` keys and content revisions, skips unchanged notes, and caps each mutation batch at 10 bounded records. `--apply` only upserts; stale keys are preserved. Deletion, including an empty-manifest prune, requires the separate `--confirm-prune` flag with `--apply`. It snapshots exact owned vectors, verifies planned postconditions, and rolls back only observed changes to attempted keys. **Use one writer at a time:** serialize manifest sync and index operations, and do not run another indexer or note writer against the package/index until verification or rollback has completed. `index_portfolio.py` and `migrate_mongo_to_s3.py` are compatibility aliases for this notes-only tool. Résumé vector ingestion from the retired Mongo/portfolio pipeline is disabled.
 
-For a global production daily request cap, explicitly configure `RATE_LIMIT_MODE=dynamodb` and `RATE_LIMIT_TABLE`. The adapter uses one conditional DynamoDB increment per UTC date and fails closed when unavailable. Without both settings it is not activated; local mode uses only an in-process development limiter.
+For a global production daily request cap, configure `RATE_LIMIT_MODE=s3`, `RATE_LIMIT_BUCKET`, and `RATE_LIMIT_EXPECTED_BUCKET_OWNER`. The adapter reserves one of five deterministic daily UTC slots with an atomic `PutObject` using `IfNoneMatch="*"`; it has no `GetObject`, database, overwrite, or delete permission. It fails closed when a reservation outcome is uncertain. Without production configuration, only local development uses an in-process limiter.
 
 ## Checks
 

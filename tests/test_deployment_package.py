@@ -26,14 +26,22 @@ def test_sam_template_has_scoped_runtime_and_guardrail_controls():
     assert resources["BedrockGuardrailVersion"]["Type"] == "AWS::Bedrock::GuardrailVersion"
     assert not any(resource.get("Type") == "AWS::S3::Bucket" for resource in resources.values())
     assert resources["AssistantFunction"]["Properties"]["Environment"]["Variables"]["BEDROCK_GUARDRAIL_REQUIRED"] == "true"
-    daily_limit = template["Parameters"]["DailyRequestLimit"]
-    assert (daily_limit["Default"], daily_limit["MinValue"], daily_limit["MaxValue"]) == (5, 1, 20)
-    assert resources["AssistantFunction"]["Properties"]["Environment"]["Variables"]["DAILY_REQUEST_LIMIT"] == {"Ref":"DailyRequestLimit"}
+    assert "DailyRequestLimit" not in template["Parameters"]
+    assert "DailyQuotaTable" not in resources
     function_properties = resources["AssistantFunction"]["Properties"]
     assert "ReservedConcurrentExecutions" not in function_properties
     route_settings = resources["AssistantApi"]["Properties"]["DefaultRouteSettings"]
     assert route_settings["ThrottlingRateLimit"] == 1
     assert route_settings["ThrottlingBurstLimit"] == 2
+    variables = function_properties["Environment"]["Variables"]
+    assert variables["RATE_LIMIT_MODE"] == "s3"
+    assert variables["RATE_LIMIT_BUCKET"] == {"Ref": "RuntimeQuotaBucketName"}
+    assert variables["RATE_LIMIT_EXPECTED_BUCKET_OWNER"] == {"Ref": "AWS::AccountId"}
+    quota_policy = next(statement for statement in statements if statement.get("Action") == "s3:PutObject")
+    assert quota_policy["Resource"] == {"Fn::Sub": "arn:${AWS::Partition}:s3:::${RuntimeQuotaBucketName}/portfolio/runtime-quota/v1/*"}
+    assert quota_policy["Condition"] == {"StringEquals": {"s3:if-none-match": "*", "s3:x-amz-server-side-encryption": "AES256"}}
+    assert not any("dynamodb:" in json.dumps(statement) for statement in statements)
+    assert not any(statement.get("Action") in ("s3:GetObject", "s3:ListBucket", "s3:DeleteObject") for statement in statements)
     prompt_attack = next(item for item in resources["BedrockGuardrail"]["Properties"]["ContentPolicyConfig"]["FiltersConfig"] if item["Type"] == "PROMPT_ATTACK")
     assert prompt_attack["InputStrength"] == "HIGH" and prompt_attack["InputAction"] == "BLOCK" and prompt_attack["InputEnabled"] is True
     assert prompt_attack["OutputStrength"] == "NONE" and prompt_attack["OutputAction"] == "NONE" and prompt_attack["OutputEnabled"] is False
@@ -41,7 +49,6 @@ def test_sam_template_has_scoped_runtime_and_guardrail_controls():
     assert version_ref == {"Fn::GetAtt":["BedrockGuardrail","GuardrailId"]}
     assert resources["BedrockGuardrailVersion"]["Type"] == "AWS::Bedrock::GuardrailVersion"
     assert not any(resource.get("Type") == "AWS::S3::Bucket" for resource in resources.values())
-    variables = resources["AssistantFunction"]["Properties"]["Environment"]["Variables"]
     assert variables["BEDROCK_GUARDRAIL_ID"] == {"Fn::GetAtt":["BedrockGuardrailVersion","GuardrailId"]}
     assert variables["BEDROCK_GUARDRAIL_VERSION"] == {"Fn::GetAtt":["BedrockGuardrailVersion","Version"]}
     content_filters = resources["BedrockGuardrail"]["Properties"]["ContentPolicyConfig"]["FiltersConfig"]
@@ -54,9 +61,11 @@ def test_sam_template_has_scoped_runtime_and_guardrail_controls():
 
 def test_sam_config_requires_existing_bucket_and_never_resolves_or_creates_one():
     config = (ROOT / "samconfig.example.toml").read_text(encoding="utf-8")
-    assert "REPLACE_WITH_VERIFIED_EXISTING_PRIVATE_AP_SOUTH_1_BUCKET" in config
+    assert 's3_bucket = "nextgen-deployment-artifacts-402116777353-ap-south-1"' in config
     assert 'stack_name = "portfolio-field-notes"' in config
     assert 's3_prefix = "portfolio"' in config
+    assert "DailyRequestLimit" not in config
+    assert "RuntimeQuotaBucketName=nextgen-deployment-artifacts-402116777353-ap-south-1" in config
     assert "resolve_s3" not in config
 
 

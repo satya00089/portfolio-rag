@@ -14,6 +14,7 @@ from typing import Any, Optional
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ValidationError
@@ -29,21 +30,11 @@ INDEX = os.getenv("S3_VECTOR_INDEX", "portfolio-titan-v2")
 CHAT_MODEL = os.getenv("BEDROCK_CHAT_MODEL_ID", "openai.gpt-oss-20b-1:0")
 
 
-def parse_daily_request_limit(value: Optional[str]) -> int:
-    """Validate the per-stack daily cap; the deploy template defaults to five."""
-    if value is None or not value.strip():
-        return 5
-    normalized = value.strip()
-    if not re.fullmatch(r"(?:[1-9]|1[0-9]|20)", normalized):
-        raise ValueError("DAILY_REQUEST_LIMIT must be an integer between 1 and 20")
-    return int(normalized)
-
-
 MAX_QUERY_CHARS = 1000
 MAX_CONTEXT_CHARS = 9000
 MAX_NOTE_CONTEXT_CHARS = 4500
 MAX_OUTPUT_TOKENS = 384
-MAX_DAILY_REQUESTS = parse_daily_request_limit(os.getenv("DAILY_REQUEST_LIMIT"))
+MAX_DAILY_REQUESTS = 5
 MAX_BODY_BYTES = 8192
 PUBLISHED_CATEGORIES = {"AI Engineering", "Cloud & Infrastructure", "System Design", "Builds", "Lessons Learned"}
 NOTE_KEY = re.compile(r"^note:([a-z0-9]+(?:-[a-z0-9]+)*)$")
@@ -135,50 +126,91 @@ vector_client: Any = None
 bedrock_runtime_client: Any = None
 _rate_lock = threading.Lock()
 _daily_requests: dict[tuple[str, str], int] = {}
-_dynamo_limiter: Any = None
+_s3_limiter: Any = None
 
 
 class DailyLimitReached(Exception):
     pass
 
 
-class DynamoDailyLimiter:
-    """Atomic global UTC-day counter. Caller must explicitly enable it."""
+class QuotaUnavailable(Exception):
+    """A reservation outcome could not be established safely."""
 
-    def __init__(self, table_name: str, client: Any = None):
-        if not table_name:
-            raise ValueError("DynamoDB rate limit table is not configured")
-        self.table_name = table_name
-        self.client = client or boto3.client("dynamodb", region_name=REGION, config=Config(connect_timeout=3, read_timeout=5, retries={"max_attempts": 0}))
+
+class S3DailyLimiter:
+    """Reserve one of five deterministic UTC-day slots with conditional S3 PUTs."""
+
+    PREFIX = "portfolio/runtime-quota/v1"
+    MAX_CONFLICT_RETRIES = 2
+
+    def __init__(self, bucket_name: str, expected_bucket_owner: str, client: Any = None):
+        if not bucket_name or not re.fullmatch(r"[0-9]{12}", expected_bucket_owner or ""):
+            raise ValueError("S3 rate limit bucket and expected owner are required")
+        self.bucket_name = bucket_name
+        self.expected_bucket_owner = expected_bucket_owner
+        self.client = client or boto3.client(
+            "s3",
+            region_name=REGION,
+            endpoint_url=f"https://s3.{REGION}.amazonaws.com",
+            config=Config(
+                connect_timeout=3,
+                read_timeout=5,
+                retries={"max_attempts": 0},
+                s3={"addressing_style": "path"},
+            ),
+        )
 
     def consume(self, today: str) -> None:
-        from botocore.exceptions import ClientError
-        ttl = int(datetime.now(timezone.utc).timestamp()) + 3 * 24 * 60 * 60
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", today):
+            raise ValueError("S3 quota date must be an ISO UTC date")
         try:
-            self.client.update_item(
-                TableName=self.table_name,
-                Key={"pk": {"S": f"DAY#{today}"}},
-                UpdateExpression="SET #expires = :expires ADD #count :one",
-                ConditionExpression="attribute_not_exists(#count) OR #count < :limit",
-                ExpressionAttributeNames={"#count": "count", "#expires": "expiresAt"},
-                ExpressionAttributeValues={":one": {"N": "1"}, ":limit": {"N": str(MAX_DAILY_REQUESTS)}, ":expires": {"N": str(ttl)}},
-                ReturnValues="NONE",
-            )
-        except ClientError as exc:
-            code = exc.response.get("Error", {}).get("Code")
-            if code == "ConditionalCheckFailedException":
-                raise DailyLimitReached from None
-            raise
+            if datetime.strptime(today, "%Y-%m-%d").date().isoformat() != today:
+                raise ValueError
+        except ValueError:
+            raise ValueError("S3 quota date must be an ISO UTC date") from None
+        for slot in range(1, MAX_DAILY_REQUESTS + 1):
+            key = f"{self.PREFIX}/{today}/{slot}"
+            for retry in range(self.MAX_CONFLICT_RETRIES + 1):
+                try:
+                    self.client.put_object(
+                        Bucket=self.bucket_name,
+                        Key=key,
+                        Body=b"reserved",
+                        IfNoneMatch="*",
+                        ServerSideEncryption="AES256",
+                        ExpectedBucketOwner=self.expected_bucket_owner,
+                    )
+                    return
+                except ClientError as exc:
+                    error = exc.response.get("Error", {})
+                    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                    code = error.get("Code")
+                    if status == 412 or code == "PreconditionFailed":
+                        break
+                    if status == 409 or code == "ConditionalRequestConflict":
+                        if retry < self.MAX_CONFLICT_RETRIES:
+                            continue
+                        raise QuotaUnavailable from None
+                    raise QuotaUnavailable from None
+                except Exception:
+                    # A timeout or any other uncertain outcome must never grant a slot.
+                    raise QuotaUnavailable from None
+        raise DailyLimitReached
 
 
-def get_dynamo_limiter() -> DynamoDailyLimiter:
-    global _dynamo_limiter
-    table_name = os.getenv("RATE_LIMIT_TABLE", "").strip()
-    if not table_name:
-        raise RuntimeError("DynamoDB rate limit table is not configured")
-    if _dynamo_limiter is None or _dynamo_limiter.table_name != table_name:
-        _dynamo_limiter = DynamoDailyLimiter(table_name)
-    return _dynamo_limiter
+def get_s3_limiter() -> S3DailyLimiter:
+    global _s3_limiter
+    bucket_name = os.getenv("RATE_LIMIT_BUCKET", "").strip()
+    expected_bucket_owner = os.getenv("RATE_LIMIT_EXPECTED_BUCKET_OWNER", "").strip()
+    if not bucket_name or not expected_bucket_owner:
+        raise RuntimeError("S3 rate limit bucket is not configured")
+    if (
+        _s3_limiter is None
+        or _s3_limiter.bucket_name != bucket_name
+        or _s3_limiter.expected_bucket_owner != expected_bucket_owner
+    ):
+        _s3_limiter = S3DailyLimiter(bucket_name, expected_bucket_owner)
+    return _s3_limiter
 
 
 def get_vector_client():
@@ -520,12 +552,12 @@ def _rate_limit(request: Request) -> None:
     today = datetime.now(timezone.utc).date().isoformat()
     configured_mode = os.getenv("RATE_LIMIT_MODE", "").lower()
     is_production = os.getenv("APP_ENV", "").lower() == "production" or bool(os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
-    if is_production and configured_mode != "dynamodb":
+    if is_production and configured_mode != "s3":
         raise HTTPException(status_code=503, detail={"code": "rate_limit_unavailable", "message": "The assistant is temporarily unavailable."})
     mode = configured_mode or "local"
-    if mode == "dynamodb":
+    if mode == "s3":
         try:
-            get_dynamo_limiter().consume(today)
+            get_s3_limiter().consume(today)
             return
         except DailyLimitReached:
             raise HTTPException(status_code=429, detail={"code": "daily_limit", "message": "Daily assistant limit reached. Please try again tomorrow."}) from None
