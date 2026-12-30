@@ -1,0 +1,221 @@
+{
+  "personal": {
+    "name": "Satya Subudhi",
+    "title": "Senior Engineer — Full Stack (Python & React)",
+    "headline": "React · Python · FastAPI · IaC · Cloud",
+    "summary": "Senior Engineer with 7+ years of experience delivering enterprise-grade applications. Over the last 3 years I have focused on building production systems using Python (FastAPI) and React — designing APIs, building responsive frontends, and automating deployments with IaC. Experienced across AWS & Azure and comfortable owning full delivery from design to production."
+  },
+  "summary": "",
+  "highlights": [
+    "Senior Engineer at Unisys (Jun 2025 – Present)",
+    "3+ years focused on Python (FastAPI) and React",
+    "Experienced with AWS, Azure, Terraform, and CI/CD pipelines"
+  ],
+  "skills": [
+    {
+      "title": "Frontend",
+      "skills": [
+        "React",
+        "TypeScript",
+        "JavaScript",
+        "HTML5",
+        "CSS3",
+        "Tailwind CSS",
+        "Material-UI"
+      ]
+    },
+    {
+      "title": "Backend",
+      "skills": [
+        "Python",
+        "FastAPI",
+        "Node.js",
+        "Express.js",
+        "Java (Vert.x)"
+      ]
+    },
+    {
+      "title": "AI & ML",
+      "skills": [
+        "NumPy",
+        "Pandas",
+        "Scikit-learn",
+        "TensorFlow",
+        "PyTorch",
+        "RAG"
+      ]
+    },
+    {
+      "title": "Infrastructure & DevOps",
+      "skills": [
+        "Terraform",
+        "Bicep",
+        "AWS",
+        "Azure",
+        "Docker",
+        "GitHub Actions"
+      ]
+    },
+    {
+      "title": "Databases",
+      "skills": [
+        "PostgreSQL",
+        "MySQL",
+        "MongoDB",
+        "Couchbase"
+      ]
+    },
+    {
+      "title": "Other Tools",
+      "skills": [
+        "Git",
+        "GitHub",
+        "Jira",
+        "Confluence",
+        "VS Code"
+      ]
+    }
+  ],
+  "experience": [
+    {
+      "title": "Senior Engineer",
+      "company": "Unisys",
+      "summary": "Leading full-stack efforts around Python-based backends and React frontends for enterprise customers. Driving architecture, mentoring teammates and implementing IaC and cloud deployment practices.",
+      "bullets": [
+        "Lead development of microservices using FastAPI and Python for enterprise-scale workloads.",
+        "Design and implement responsive React frontends and component libraries with TypeScript and Tailwind.",
+        "Drive IaC adoption using Terraform and Bicep; implement CI/CD pipelines and deployment automation.",
+        "Mentor engineers, conduct design reviews, and improve code quality and observability."
+      ],
+      "tech": [
+        "Python",
+        "FastAPI",
+        "React",
+        "TypeScript",
+        "Terraform",
+        "AWS",
+        "Azure"
+      ]
+    },
+    {
+      "title": "Software Engineer",
+      "company": "Unisys",
+      "summary": "Worked on web and desktop applications, cloud deployment tooling, and multi-cloud automation for Unisys products.",
+      "bullets": [
+        "Built desktop and web UI features using React, Electron.js, TypeScript and Node.js.",
+        "Implemented cloud deployment workflows for Azure (ARM) and AWS (CloudFormation).",
+        "Improved code quality and CI pipelines, addressing SonarQube findings and standardizing testing.",
+        "Delivered features around redeployment, resource deletions and automation across cloud providers."
+      ],
+      "tech": [
+        "React",
+        "Electron",
+        "TypeScript",
+        "Node.js",
+        "Azure",
+        "AWS"
+      ]
+    },
+    {
+      "title": "Software Engineer (RAE, AirCore projects)",
+      "company": "Unisys",
+      "summary": "Worked on UI and backend components for airline/travel solutions and internal tooling.",
+      "bullets": [
+        "Developed front-end UIs using Angular and React and integrated with Unisys Design System.",
+        "Built REST APIs using Java (Vert.x) and integrated with NoSQL stores (MongoDB, Couchbase).",
+        "Implemented role-based access with Keycloak and developed data visualization tools.",
+        "Contributed to NDC stabilization, import/export features and product maintenance."
+      ],
+      "tech": [
+        "Angular",
+        "React",
+        "Java (Vert.x)",
+        "MongoDB",
+        "Couchbase",
+        "Keycloak"
+      ]
+    }
+  ],
+  "projects": [
+    {
+      "id": "mui-color-wheel",
+      "title": "MUI Color Wheel",
+      "description": "A Material-UI based color wheel component with real-time color picking.",
+      "tags": [
+        "React",
+        "Material-UI",
+        "NPM Package",
+        "Storybook"
+      ]
+    },
+    {
+      "id": "night-sky",
+      "title": "Night Skyline",
+      "description": "A breathtaking recreation of the city skyline under a starlit night sky, capturing the serene beauty and glowing atmosphere of the evening.",
+      "tags": [
+        "React",
+        "CSS"
+      ]
+    },
+    {
+      "id": "alochona",
+      "title": "Alochona",
+      "description": "Alochona is an experimental chatbot hosted on Hugging Face Spaces. It uses OpenAI under the hood for responses. This project was built as a way to explore chatbot UIs, Hugging Face deployment, and integrating OpenAI APIs.",
+      "tags": [
+        "Chatbot",
+        "OpenAI",
+        "Hugging Face",
+        "Beginner Project"
+      ]
+    },
+    {
+      "id": "design-system-playground",
+      "title": "Design System Playground",
+      "description": "A component library and living documentation for a design system.",
+      "tags": [
+        "Design System",
+        "Storybook",
+        "React"
+      ]
+    },
+    {
+      "id": "data-dashboard-poc",
+      "title": "Data Dashboard (POC)",
+      "description": "Real-time charts and alerts for operational metrics.",
+      "tags": [
+        "React",
+        "D3",
+        "Realtime"
+      ]
+    }
+  ],
+  "education": [
+    {
+      "degree": "B.Tech in Computer Science Engineering",
+      "school": "Biju Patnaik University of Technology",
+      "date": "2013-2017"
+    },
+    {
+      "degree": "Higher Secondary",
+      "school": "Bellaguntha Science College",
+      "date": "2011-2013"
+    },
+    {
+      "degree": "High School",
+      "school": "G.T High School Bellaguntha",
+      "date": "2011"
+    }
+  ],
+  "certifications": [
+    {
+      "name": "Microsoft Certified: Azure Fundamentals (AZ-900)",
+      "issuer": "Microsoft",
+      "date": "2022"
+    },
+    {
+      "name": "Terraform Associate",
+      "issuer": "HashiCorp",
+      "date": "2023"
+    }
+  ]
+}

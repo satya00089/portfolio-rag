@@ -6,20 +6,19 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import boto3
 import pytest
-from botocore.stub import Stubber
+from fastapi.testclient import TestClient
 
 from api import titan
 
 
-def test_titan_uses_bedrock_key_and_expected_dimensions(monkeypatch):
+def test_titan_api_key_path_uses_expected_model_and_dimensions(monkeypatch):
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-key")
     monkeypatch.setenv("BEDROCK_REGION", "ap-south-1")
     response = io.BytesIO(json.dumps({"embedding": [0.5] * 1024}).encode())
     open_url = MagicMock(return_value=response)
     monkeypatch.setattr(titan, "urlopen", open_url)
-    assert len(titan.embed("portfolio")) == 1024
+    assert len(titan.embed("synthetic question")) == 1024
     request = open_url.call_args.args[0]
     assert request.full_url == "https://bedrock-runtime.ap-south-1.amazonaws.com/model/amazon.titan-embed-text-v2%3A0/invoke"
     assert json.loads(request.data)["dimensions"] == 1024
@@ -30,86 +29,107 @@ def test_titan_rejects_wrong_dimensions(monkeypatch):
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-key")
     monkeypatch.setattr(titan, "urlopen", lambda *a, **kw: io.BytesIO(b'{"embedding": [1]}'))
     with pytest.raises(RuntimeError, match="invalid Titan embedding"):
-        titan.embed("portfolio")
+        titan.embed("synthetic question")
 
 
-def load_api(monkeypatch, vector_client):
-    monkeypatch.setenv("S3_VECTOR_BUCKET", "test-bucket")
-    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-key")
-    monkeypatch.setattr(boto3, "client", lambda *a, **kw: vector_client)
+def load_api(monkeypatch, vector_client=None, model_client=None):
     sys.modules.pop("api.main", None)
-    return importlib.import_module("api.main")
-
-
-def test_query_uses_s3_sources_and_preserves_response(monkeypatch):
-    vectors = MagicMock()
-    vectors.query_vectors.return_value = {"distanceMetric": "cosine", "vectors": [{
-        "key": "project-1", "distance": 0.2,
-        "metadata": {"text": "Built Diagramwise", "meta_json": '{"section":"projects"}'},
-    }]}
-    api = load_api(monkeypatch, vectors)
-    monkeypatch.setattr(titan, "embed", lambda text: [0.5] * 1024)
-    api.bedrock_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
-        create=MagicMock(return_value=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="A project."))]))
+    api = importlib.import_module("api.main")
+    api.vector_client = vector_client
+    api.openai_client = model_client or SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+        create=MagicMock(return_value=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="A grounded answer."))]))
     )))
-    result = asyncio.run(api.query_rag(api.QueryRequest(q="What did you build?")))
-    assert result["answer"] == "A project."
-    assert result["sources"][0]["meta"] == {"section": "projects"}
-    assert result["sources"][0]["score"] == pytest.approx(0.8)
-    assert vectors.query_vectors.call_args.kwargs["queryVector"] == {"float32": [0.5] * 1024}
-    assert "Built Diagramwise" in api.bedrock_client.chat.completions.create.call_args.kwargs["messages"][1]["content"]
+    api.AUTH_MODE = "api-key"
+    monkeypatch.setattr(api, "load_public_resume", lambda: {
+        "personal": {"name": "Sample Person", "title": "Engineer", "summary": "Builds APIs."},
+        "projects": [{"title": "Example Project", "description": "A public sample project."}],
+    })
+    monkeypatch.setattr(api, "load_published_notes", lambda: {
+        "example-note": {"slug": "example-note", "title": "Example note", "category": "Builds", "date": "2025-01-02", "summary": "A sample note", "body": "A safe note."}
+    })
+    monkeypatch.setattr(api, "embed_query", lambda _q: [0.125] * 1024)
+    return api
 
 
-def test_query_request_matches_s3_vectors_sdk(monkeypatch):
-    client = boto3.client("s3vectors", region_name="ap-south-1", aws_access_key_id="test", aws_secret_access_key="test")
-    api = load_api(monkeypatch, client)
-    monkeypatch.setattr(titan, "embed", lambda text: [0.5] * 1024)
-    api.bedrock_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
-        create=MagicMock(return_value=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="A project."))]))
-    )))
-    with Stubber(client) as stub:
-        stub.add_response("query_vectors", {"distanceMetric": "cosine", "vectors": [{"key": "p1", "distance": 0.2, "metadata": {"text": "A project", "meta_json": "{}"}}]}, {
-            "vectorBucketName": "test-bucket", "indexName": "portfolio-titan-v2", "queryVector": {"float32": [0.5] * 1024},
-            "topK": 4, "returnMetadata": True, "returnDistance": True,
-        })
-        result = asyncio.run(api.query_rag(api.QueryRequest(q="What did you build?")))
-    assert result["sources"][0]["id"] == "p1"
-
-
-def test_missing_vectors_returns_error_instead_of_answer(monkeypatch):
+def test_resume_query_uses_public_structured_context_without_vector_access(monkeypatch):
     vectors = MagicMock()
-    vectors.query_vectors.return_value = {"distanceMetric": "cosine", "vectors": []}
     api = load_api(monkeypatch, vectors)
-    monkeypatch.setattr(titan, "embed", lambda text: [0.5] * 1024)
+    result = asyncio.run(api.query_rag(api.QueryRequest(q="What project was built?")))
+    assert result["answer"] == "A grounded answer."
+    assert result["sources"][0]["id"] == "resume:public"
+    vectors.query_vectors.assert_not_called()
+    message = api.openai_client.chat.completions.create.call_args.kwargs["messages"][1]["content"]
+    assert "Example Project" in message
+    assert "contact" not in message.lower()
+
+
+def test_note_query_filters_and_returns_only_published_note_sources(monkeypatch):
+    vectors = MagicMock()
+    vectors.get_index.return_value = {"index": {"dataType": "float32", "dimension": 1024, "distanceMetric": "cosine"}}
+    api = load_api(monkeypatch, vectors)
+    note = api.load_published_notes()["example-note"]
+    vectors.query_vectors.return_value = {"vectors": [
+        {"key": "note:example-note", "distance": 0.12, "metadata": {"kind": "field-note", "slug": "example-note", "text": api.public_note_text(note), "revision": api.public_note_revision(note), "title": note["title"], "category": note["category"], "date": note["date"]}},
+        {"key": "resume:project", "distance": 0.01, "metadata": {"kind": "resume", "slug": "project", "text": "Must not be cited."}},
+        {"key": "note:unpublished", "distance": 0.02, "metadata": {"kind": "field-note", "slug": "unpublished", "text": "Not in the publication bundle."}},
+    ]}
+    result = asyncio.run(api.query_rag(api.QueryRequest(q="What do the Field Notes say?")))
+    assert [source["id"] for source in result["sources"]] == ["note:example-note"]
+    assert result["sources"][0]["slug"] == "example-note"
+    call = vectors.query_vectors.call_args.kwargs
+    assert call["vectorBucketName"] == "portfolio-field-notes"
+    assert call["indexName"] == "portfolio-titan-v2"
+    assert call["filter"] == {"kind": {"$eq": "field-note"}}
+    assert call["queryVector"] == {"float32": [0.125] * 1024}
+
+
+def test_note_query_with_empty_index_is_safe_and_never_calls_chat(monkeypatch):
+    vectors = MagicMock()
+    vectors.get_index.return_value = {"index": {"dataType": "float32", "dimension": 1024, "distanceMetric": "cosine"}}
+    vectors.query_vectors.return_value = {"vectors": []}
+    api = load_api(monkeypatch, vectors)
     with pytest.raises(api.HTTPException) as exc:
-        asyncio.run(api.query_rag(api.QueryRequest(q="Hello")))
+        asyncio.run(api.query_rag(api.QueryRequest(q="Summarize the Field Notes")))
     assert exc.value.status_code == 503
+    api.openai_client.chat.completions.create.assert_not_called()
 
 
-def test_migration_dry_run_and_copy_preserve_mongo(monkeypatch):
-    from scripts import migrate_mongo_to_s3 as migration
-
-    docs = [{"_id": "db1", "id": "project-1", "text": "Built Diagramwise", "meta": {"section": "projects"}}]
-    collection = MagicMock()
-    collection.find.return_value = docs
-    mongo = MagicMock()
-    mongo.__getitem__.return_value.__getitem__.return_value = collection
-    monkeypatch.setattr(migration, "MongoClient", lambda *a, **kw: mongo)
-    monkeypatch.setenv("MONGODB_URI", "mongodb://example.invalid")
-    monkeypatch.setenv("S3_VECTOR_BUCKET", "test-bucket")
+def test_forged_note_key_and_metadata_are_not_citations(monkeypatch):
     vectors = MagicMock()
-    monkeypatch.setattr(migration.boto3, "client", lambda *a, **kw: vectors)
-    monkeypatch.setattr(titan, "embed", lambda text: [0.5] * 1024)
+    vectors.get_index.return_value = {"index": {"dataType": "float32", "dimension": 1024, "distanceMetric": "cosine"}}
+    vectors.query_vectors.return_value = {"vectors": [
+        {"key": "note:example-note", "distance": 0.1, "metadata": {"kind": "field-note", "slug": "other-note", "text": "Injected text."}},
+    ]}
+    api = load_api(monkeypatch, vectors)
+    with pytest.raises(api.HTTPException) as exc:
+        asyncio.run(api.query_rag(api.QueryRequest(q="Tell me about the journal notes")))
+    assert exc.value.status_code == 503
+    api.openai_client.chat.completions.create.assert_not_called()
 
-    monkeypatch.setattr(sys, "argv", ["migrate"])
-    migration.main()
-    vectors.put_vectors.assert_not_called()
 
-    monkeypatch.setattr(sys, "argv", ["migrate", "--apply"])
-    migration.main()
-    vector = vectors.put_vectors.call_args.kwargs["vectors"][0]
-    assert vector["key"] == "project-1"
-    assert vector["metadata"]["text"] == docs[0]["text"]
-    assert json.loads(vector["metadata"]["meta_json"]) == docs[0]["meta"]
-    collection.update_one.assert_not_called()
-    collection.delete_many.assert_not_called()
+def test_api_bounds_requests_and_uses_safe_error_response(monkeypatch):
+    api = load_api(monkeypatch)
+    client = TestClient(api.app)
+    assert client.get("/api/health").json() == {"status": "ok"}
+    assert client.post("/api/query", json={"q": "x" * 1001}).status_code == 422
+    api._daily_requests.clear()
+    monkeypatch.setattr(api, "query_rag", lambda _req: None)
+    # Exercise the actual route with a tiny async response.
+    async def answer(_req):
+        return {"answer": "ok", "sources": []}
+    monkeypatch.setattr(api, "query_rag", answer)
+    for _ in range(api.MAX_DAILY_REQUESTS):
+        assert client.post("/api/query", json={"q": "resume"}).status_code == 200
+    limited = client.post("/api/query", json={"q": "resume"})
+    assert limited.status_code == 429
+    assert limited.json()["detail"]["code"] == "daily_limit"
+
+
+def test_provider_error_does_not_leak_exception_message(monkeypatch):
+    api = load_api(monkeypatch)
+    api.openai_client.chat.completions.create.side_effect = RuntimeError("SECRET proxy=https://user:pass@example.invalid token=abcd")
+    with pytest.raises(api.HTTPException) as exc:
+        asyncio.run(api.query_rag(api.QueryRequest(q="Tell me about the résumé")))
+    assert exc.value.status_code == 502
+    assert "SECRET" not in str(exc.value.detail)
+    assert "example.invalid" not in str(exc.value.detail)
