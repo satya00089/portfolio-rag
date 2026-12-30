@@ -12,22 +12,25 @@ from fastapi.testclient import TestClient
 from api import titan
 
 
-def test_titan_api_key_path_uses_expected_model_and_dimensions(monkeypatch):
-    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-key")
+def test_titan_uses_sigv4_sdk_request_even_when_bearer_secret_exists(monkeypatch):
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "SENTINEL_DO_NOT_USE")
     monkeypatch.setenv("BEDROCK_REGION", "ap-south-1")
-    response = io.BytesIO(json.dumps({"embedding": [0.5] * 1024}).encode())
-    open_url = MagicMock(return_value=response)
-    monkeypatch.setattr(titan, "urlopen", open_url)
+    body = io.BytesIO(json.dumps({"embedding": [0.5] * 1024}).encode())
+    client = MagicMock()
+    client.invoke_model.return_value = {"body": body}
+    monkeypatch.setattr(titan, "_client", client)
     assert len(titan.embed("synthetic question")) == 1024
-    request = open_url.call_args.args[0]
-    assert request.full_url == "https://bedrock-runtime.ap-south-1.amazonaws.com/model/amazon.titan-embed-text-v2%3A0/invoke"
-    assert json.loads(request.data)["dimensions"] == 1024
-    assert request.get_header("Authorization") == "Bearer test-key"
+    call = client.invoke_model.call_args.kwargs
+    assert call["modelId"] == "amazon.titan-embed-text-v2:0"
+    assert call["contentType"] == "application/json"
+    assert json.loads(call["body"]) == {"inputText": "synthetic question", "dimensions": 1024, "normalize": True}
+    assert "SENTINEL_DO_NOT_USE" not in repr(call)
 
 
 def test_titan_rejects_wrong_dimensions(monkeypatch):
-    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-key")
-    monkeypatch.setattr(titan, "urlopen", lambda *a, **kw: io.BytesIO(b'{"embedding": [1]}'))
+    client = MagicMock()
+    client.invoke_model.return_value = {"body": io.BytesIO(b'{"embedding": [1]}')}
+    monkeypatch.setattr(titan, "_client", client)
     with pytest.raises(RuntimeError, match="invalid Titan embedding"):
         titan.embed("synthetic question")
 
@@ -36,10 +39,9 @@ def load_api(monkeypatch, vector_client=None, model_client=None):
     sys.modules.pop("api.main", None)
     api = importlib.import_module("api.main")
     api.vector_client = vector_client
-    api.openai_client = model_client or SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
-        create=MagicMock(return_value=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="A grounded answer."))]))
-    )))
-    api.AUTH_MODE = "api-key"
+    api.bedrock_runtime_client = model_client or SimpleNamespace(converse=MagicMock(return_value={
+        "stopReason": "end_turn", "output": {"message": {"content": [{"text": "A grounded answer."}]}}
+    }))
     monkeypatch.setattr(api, "load_public_resume", lambda: {
         "personal": {"name": "Sample Person", "title": "Engineer", "summary": "Builds APIs."},
         "projects": [{"title": "Example Project", "description": "A public sample project."}],
@@ -58,7 +60,7 @@ def test_resume_query_uses_public_structured_context_without_vector_access(monke
     assert result["answer"] == "A grounded answer."
     assert result["sources"][0]["id"] == "resume:public"
     vectors.query_vectors.assert_not_called()
-    message = api.openai_client.chat.completions.create.call_args.kwargs["messages"][1]["content"]
+    message = api.bedrock_runtime_client.converse.call_args.kwargs["messages"][0]["content"][0]["text"]
     assert "Example Project" in message
     assert "contact" not in message.lower()
 
@@ -91,7 +93,7 @@ def test_note_query_with_empty_index_is_safe_and_never_calls_chat(monkeypatch):
     with pytest.raises(api.HTTPException) as exc:
         asyncio.run(api.query_rag(api.QueryRequest(q="Summarize the Field Notes")))
     assert exc.value.status_code == 503
-    api.openai_client.chat.completions.create.assert_not_called()
+    api.bedrock_runtime_client.converse.assert_not_called()
 
 
 def test_forged_note_key_and_metadata_are_not_citations(monkeypatch):
@@ -104,7 +106,7 @@ def test_forged_note_key_and_metadata_are_not_citations(monkeypatch):
     with pytest.raises(api.HTTPException) as exc:
         asyncio.run(api.query_rag(api.QueryRequest(q="Tell me about the journal notes")))
     assert exc.value.status_code == 503
-    api.openai_client.chat.completions.create.assert_not_called()
+    api.bedrock_runtime_client.converse.assert_not_called()
 
 
 def test_api_bounds_requests_and_uses_safe_error_response(monkeypatch):
@@ -184,14 +186,89 @@ def test_dynamodb_limiter_returns_daily_limit_without_querying(monkeypatch):
     response = TestClient(api.app).post("/api/query", json={"q": "résumé"})
     assert response.status_code == 429
     assert response.json()["detail"]["code"] == "daily_limit"
-    api.openai_client.chat.completions.create.assert_not_called()
+    api.bedrock_runtime_client.converse.assert_not_called()
 
 
 def test_provider_error_does_not_leak_exception_message(monkeypatch):
     api = load_api(monkeypatch)
-    api.openai_client.chat.completions.create.side_effect = RuntimeError("SECRET proxy=https://user:pass@example.invalid token=abcd")
+    api.bedrock_runtime_client.converse.side_effect = RuntimeError("SECRET proxy=https://user:pass@example.invalid token=abcd")
     with pytest.raises(api.HTTPException) as exc:
         asyncio.run(api.query_rag(api.QueryRequest(q="Tell me about the résumé")))
     assert exc.value.status_code == 502
     assert "SECRET" not in str(exc.value.detail)
     assert "example.invalid" not in str(exc.value.detail)
+
+
+def test_bedrock_403_is_safe_and_does_not_attempt_an_alternate_model(monkeypatch):
+    from botocore.exceptions import ClientError
+
+    api = load_api(monkeypatch)
+    api.bedrock_runtime_client.converse.side_effect = ClientError(
+        {"Error": {"Code": "AccessDeniedException", "Message": "SYNTHETIC_SECRET_SENTINEL"},
+         "ResponseMetadata": {"HTTPStatusCode": 403}},
+        "Converse",
+    )
+    with pytest.raises(api.HTTPException) as exc:
+        asyncio.run(api.query_rag(api.QueryRequest(q="According to the résumé, what is the title?")))
+    assert exc.value.status_code == 502
+    assert "SYNTHETIC_SECRET_SENTINEL" not in str(exc.value.detail)
+    assert api.bedrock_runtime_client.converse.call_count == 1
+
+
+def test_gpt_oss_converse_shape_uses_low_reasoning_and_discards_reasoning_blocks(monkeypatch):
+    api = load_api(monkeypatch)
+    api.CHAT_MODEL = "openai.gpt-oss-20b-1:0"
+    api.bedrock_runtime_client.converse.return_value = {
+        "stopReason": "end_turn",
+        "output": {"message": {"content": [
+            {"reasoningContent": {"reasoningText": {"text": "PRIVATE_REASONING_SENTINEL"}}},
+            {"text": "The public résumé says four years."},
+        ]}},
+    }
+    answer = api.ask_model("How many years?", "Experience: four years")
+    call = api.bedrock_runtime_client.converse.call_args.kwargs
+    assert call["modelId"] == "openai.gpt-oss-20b-1:0"
+    assert call["inferenceConfig"] == {"maxTokens": 384, "temperature": 0}
+    assert call["additionalModelRequestFields"] == {"reasoning_effort": "low"}
+    assert answer == "The public résumé says four years."
+    assert "PRIVATE_REASONING_SENTINEL" not in answer
+    assert api.bedrock_runtime_client.converse.call_count == 1
+
+
+@pytest.mark.parametrize("response", [
+    {"stopReason": "max_tokens", "output": {"message": {"content": [{"text": "partial"}]}}},
+    {"stopReason": "end_turn", "output": {"message": {"content": []}}},
+    {"stopReason": "end_turn", "output": {"message": {"content": [{"reasoningContent": {"text": "only reasoning"}}]}}},
+])
+def test_incomplete_or_reasoning_only_converse_fails_without_fallback(monkeypatch, response):
+    api = load_api(monkeypatch)
+    api.bedrock_runtime_client.converse.return_value = response
+    with pytest.raises(ValueError, match="incomplete|Empty model response"):
+        api.ask_model("question", "public context")
+    assert api.bedrock_runtime_client.converse.call_count == 1
+
+
+def test_bearer_secret_does_not_change_chat_auth_or_leak(monkeypatch):
+    api = load_api(monkeypatch)
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "SYNTHETIC_BEARER_SENTINEL")
+    api.ask_model("question", "public context")
+    call = api.bedrock_runtime_client.converse.call_args.kwargs
+    assert call["modelId"] == "openai.gpt-oss-20b-1:0"
+    assert "SYNTHETIC_BEARER_SENTINEL" not in repr(call)
+
+
+def test_bedrock_runtime_client_uses_standard_sdk_session(monkeypatch):
+    api = load_api(monkeypatch)
+    api.bedrock_runtime_client = None
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "SYNTHETIC_BEARER_SENTINEL")
+    session = MagicMock()
+    client = object()
+    session.client.return_value = client
+    monkeypatch.setattr(api.boto3, "Session", lambda: session)
+
+    assert api.get_bedrock_runtime_client() is client
+    session.client.assert_called_once()
+    args, kwargs = session.client.call_args
+    assert args == ("bedrock-runtime",)
+    assert kwargs["region_name"] == api.REGION
+    assert "SYNTHETIC_BEARER_SENTINEL" not in repr((args, kwargs))

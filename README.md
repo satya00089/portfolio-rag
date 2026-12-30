@@ -4,15 +4,14 @@ FastAPI API for bounded answers from a public structured résumé and published 
 
 ## Local development
 
-Use the workspace's existing Python environment or install `requirements.txt`. Copy no real secrets into files. The runtime supports the existing local `AWS_BEARER_TOKEN_BEDROCK` API-key path; production is intended to use a Lambda execution role with `BEDROCK_AUTH_MODE=iam` and no bearer token.
+Use the workspace's existing Python environment or install `requirements.txt`. Bedrock Runtime calls use boto3 and the standard AWS credential chain with SigV4, including when `AWS_BEARER_TOKEN_BEDROCK` happens to be present in the environment. The app never reads that bearer token. Local development can use an authorized short-lived AWS profile or role; Lambda uses its execution role.
 
 Required when invoking the model or vectors:
 
 - `BEDROCK_REGION=ap-south-1`
-- `BEDROCK_AUTH_MODE=api-key` locally with an authorized bearer key, or `iam` when using AWS SDK credentials
 - `S3_VECTOR_BUCKET=portfolio-field-notes`
 - `S3_VECTOR_INDEX=portfolio-titan-v2`
-- `BEDROCK_CHAT_MODEL_ID=global.openai.gpt-6-luna`
+- `BEDROCK_CHAT_MODEL_ID=openai.gpt-oss-20b-1:0` (default; configurable per environment)
 
 Health checks do not require credentials: `GET /api/health`. `POST /api/query` accepts a bounded question. Queries about the résumé use `api/public_resume.json` directly and never embed the résumé. Note-specific queries embed the question and retrieve only published-note vectors whose key, slug, metadata revision and content match the publication bundle. Provider errors use safe structured messages; they never return SDK exception text.
 
@@ -48,4 +47,4 @@ PYTHONPATH=. pytest -q
 
 Automated tests use local fakes and do not call AWS. The existing real synthetic vector test was run separately with an exact disposable key and cleanup verification; do not repeat it as part of normal testing.
 
-See [DEPLOYMENT_PLAN.md](./DEPLOYMENT_PLAN.md) for the un-applied Lambda/API Gateway/IAM, quota, CORS and staging/live plan. No AWS resources or policies are changed by this repository.
+See [DEPLOYMENT_PLAN.md](./DEPLOYMENT_PLAN.md) for the un-applied Lambda/API Gateway/IAM, quota, CORS and staging/live plan, and [EVALUATION.md](./EVALUATION.md) for the credential-free evaluation rubric. No AWS resources or policies are changed by this repository.

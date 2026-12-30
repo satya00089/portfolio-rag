@@ -6,7 +6,7 @@ This is a review plan only. No AWS resources or policies were created or changed
 
 - Deploy the FastAPI app as a Python 3.12 Lambda in `ap-south-1` behind an API Gateway **HTTP API**.
 - Routes: `GET /api/health` and `POST /api/query`; no vector write route is exposed to the public API.
-- Set `BEDROCK_AUTH_MODE=iam` in Lambda and omit `AWS_BEARER_TOKEN_BEDROCK`. The runtime uses the Lambda execution role with Bedrock Runtime SDK calls. Local development can keep the existing API-key path.
+- Use boto3 Bedrock Runtime Converse and InvokeModel with standard SigV4 credentials. Lambda uses only its execution role; do not add a Bedrock bearer token or OpenAI key. Keep `BEDROCK_CHAT_MODEL_ID` configurable, with `openai.gpt-oss-20b-1:0` as the current default and no automatic fallback.
 - Keep staging and live functions, API IDs, environment variables, logs, and deployment approvals separate. Both point only at the named portfolio bucket/index unless a future reviewed staging index is explicitly provisioned.
 - The public API reads a bounded public résumé JSON file directly. The vector index contains published note content only. `portfolio/src/config/fieldNotes.json` is the sole approved publication manifest. Run `python scripts/sync_published_notes.py --check` for drift or `--sync` to produce the backend package. The sync validator reads neither demo fixtures nor drafts and preserves exact validated content/revision parity.
 - `api/public_resume.json` is projected from the portfolio's live `PORTFOLIO_INFO` and `siteSettings.json` by `npm run sync:public-resume` in the portfolio repo. The exporter allowlists public résumé fields and excludes contact/private data, images, links, and the HaveToCome project. Use `--check` in a no-write mode and `--sync` only after reviewing its allowlist.
@@ -16,15 +16,15 @@ This is a review plan only. No AWS resources or policies were created or changed
 Attach a dedicated Lambda execution role with no write permissions in the query runtime:
 
 - S3 Vectors: `s3vectors:GetIndex` and `s3vectors:QueryVectors` on the exact `portfolio-field-notes/portfolio-titan-v2` index ARN.
-- Bedrock Runtime: `bedrock:InvokeModel` for Titan Text Embeddings V2 and the `global.openai.gpt-6-luna` inference profile. Include the default project resource required by the model card.
-- Global cross-Region policy: add the model resources required by the current AWS global inference profile policy, including applicable destination model ARNs and the organization’s `aws:RequestedRegion` handling. Review the AWS model card and global cross-Region IAM guidance before granting anything.
+- Bedrock Runtime: grant `bedrock:InvokeModel` only for Titan Text Embeddings V2 (`arn:aws:bedrock:ap-south-1::foundation-model/amazon.titan-embed-text-v2:0`) and GPT-OSS 20B (`arn:aws:bedrock:ap-south-1::foundation-model/openai.gpt-oss-20b-1:0`). Converse maps to the InvokeModel permission. The tested regional SigV4 request did not require an additional Bedrock project resource; do not add a project grant unless the target Lambda account's policy specifically requires one. Do not grant Luna or other model/profile resources. This plan does not apply IAM.
+- GPT-OSS is called as the Mumbai regional model ID, without a global inference profile. Do not add cross-Region model resources or routing permissions.
 - Do not attach `s3vectors:PutVectors`, `s3vectors:DeleteVectors`, bucket-policy, index-management, IAM, or infrastructure permissions to the online query role. Run the offline publisher/indexer under a separate reviewed identity.
 - For the global daily cap, provision a DynamoDB table with string partition key `pk` and TTL enabled on numeric `expiresAt`. Grant the query role only `dynamodb:UpdateItem` on that exact table ARN. Configure `RATE_LIMIT_MODE=dynamodb` and `RATE_LIMIT_TABLE=<exact-table-name>`; the API fails closed with 503 if the mode/table/adapter is unavailable. Production without explicit limiter configuration fails closed; local development without production markers keeps its explicitly local in-process limiter.
 - No long-lived AWS access keys or Bedrock bearer token in deployed Lambda settings.
 
 ## Request and budget controls
 
-- Preserve the app’s input cap (1,000 characters), retrieval cap (4 notes), response cap (360 tokens), per-call timeout, and safe generic provider errors.
+- Preserve the app’s input cap (1,000 characters), retrieval cap (4 notes), response cap (384 tokens), low reasoning effort, single request with no SDK retry/fallback, per-call timeout, and safe generic provider errors. Only final text blocks are returned; reasoning blocks are discarded and incomplete output fails safely.
 - Enforce a global 20 requests/UTC-day ceiling with the atomic DynamoDB day counter and TTL, keyed by date and maintained by a conditional increment. Return 429 once the cap is reached; if DynamoDB is unavailable, fail closed before model or vector calls.
 - Set Lambda reserved concurrency to 2 (review before changing) and API Gateway route throttling to a small burst/rate limit. Set a Bedrock model invocation quota alarm and log only request status, duration, and safe error class; never log prompts, API keys, headers, full provider messages, or source bodies.
 - Configure HTTP API CORS to the exact portfolio origin and `localhost` only for a separately enabled staging/dev environment. Do not use `*` or credentials.
@@ -36,6 +36,6 @@ Attach a dedicated Lambda execution role with no write permissions in the query 
 
 ## Review sources
 
-- [GPT-6 Luna model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-luna.html)
-- [Global cross-Region inference IAM policy](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)
+- [Amazon Bedrock Converse API](https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html)
+- [Amazon Bedrock model invocation permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/security_iam_id-based-policy-examples.html#allow-invoke-model)
 
