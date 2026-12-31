@@ -1,0 +1,220 @@
+{
+  "version": 1,
+  "careerStart": "2018-03",
+  "personal": {
+    "name": "Satya Subudhi",
+    "title": "Senior Full Stack Developer",
+    "headline": "Python · React · Agentic AI · Cloud Engineering",
+    "summary": "Senior Full Stack Developer with 8+ years of experience at Unisys, building enterprise cloud platforms, AI-powered engineering automation, and scalable applications. I work across Python, FastAPI, React, TypeScript, agentic AI workflows, RAG, and AWS/Azure, owning delivery from architecture through production."
+  },
+  "highlights": [
+    "Senior Full Stack Developer at Unisys (Jul 2024 – Present)",
+    "8+ years delivering enterprise software, cloud platforms, and AI automation",
+    "LangGraph, LangChain, RAG, MCP, and multi-agent workflows",
+    "Experienced with AWS, Azure, Terraform, and CI/CD pipelines"
+  ],
+  "skills": [
+    {
+      "title": "Frontend",
+      "skills": [
+        "Redux",
+        "Module Federation",
+        "React",
+        "TypeScript",
+        "JavaScript",
+        "HTML5",
+        "CSS3",
+        "Tailwind CSS",
+        "Material-UI"
+      ]
+    },
+    {
+      "title": "Backend",
+      "skills": [
+        "Python",
+        "FastAPI",
+        "Node.js",
+        "Express.js",
+        "Java (Vert.x)"
+      ]
+    },
+    {
+      "title": "AI & ML",
+      "skills": [
+        "Agentic AI",
+        "LangGraph",
+        "LangChain",
+        "LLM Orchestration",
+        "MCP",
+        "NumPy",
+        "Pandas",
+        "Scikit-learn",
+        "TensorFlow",
+        "PyTorch",
+        "RAG"
+      ]
+    },
+    {
+      "title": "Infrastructure & DevOps",
+      "skills": [
+        "Terraform",
+        "Bicep",
+        "AWS",
+        "Azure",
+        "Docker",
+        "GitHub Actions"
+      ]
+    },
+    {
+      "title": "Databases",
+      "skills": [
+        "PostgreSQL",
+        "MySQL",
+        "MongoDB",
+        "Couchbase"
+      ]
+    },
+    {
+      "title": "Other Tools",
+      "skills": [
+        "Git",
+        "GitHub",
+        "Jira",
+        "Confluence",
+        "VS Code"
+      ]
+    }
+  ],
+  "experience": [
+    {
+      "title": "Senior Full Stack Developer",
+      "company": "Unisys",
+      "date": {
+        "start": "2024-07",
+        "present": true
+      },
+      "summary": "Engineering AI-powered workflow automation and scalable full-stack systems, including the AppCare AI program.",
+      "bullets": [
+        "Architect multi-agent workflows for Jira and ServiceNow using LangGraph, LangChain, Python and FastAPI.",
+        "Build asynchronous orchestration services, REST APIs, and automated engineering workflows.",
+        "Deliver React and TypeScript interfaces for ticket analysis, recommendations, and developer productivity.",
+        "Integrate state management, tool calling, and knowledge retrieval into LLM-powered systems."
+      ],
+      "tech": [
+        "Python",
+        "FastAPI",
+        "React",
+        "TypeScript",
+        "LangGraph",
+        "LangChain",
+        "RAG",
+        "AWS",
+        "Azure"
+      ]
+    },
+    {
+      "title": "Full Stack Developer",
+      "company": "Unisys",
+      "date": {
+        "start": "2021-07",
+        "end": "2024-07"
+      },
+      "summary": "Delivered cloud management and infrastructure automation capabilities across the CMP and Core Atomic initiatives.",
+      "bullets": [
+        "Built React and TypeScript micro frontends for cloud migration, provisioning, orchestration and deployment management.",
+        "Designed reusable UI components and integrated Python/FastAPI backend services.",
+        "Standardized Terraform modules across Azure and AWS for infrastructure consistency.",
+        "Automated deployment workflows and strengthened platform reliability."
+      ],
+      "tech": [
+        "React",
+        "TypeScript",
+        "Python",
+        "FastAPI",
+        "Module Federation",
+        "Terraform",
+        "Azure",
+        "AWS"
+      ]
+    },
+    {
+      "title": "Associate Full Stack Developer",
+      "company": "Unisys",
+      "date": {
+        "start": "2018-03",
+        "end": "2021-07"
+      },
+      "summary": "Developed multi-tenant analytics and risk assessment capabilities for the Linesite platform.",
+      "bullets": [
+        "Built React-based analytics and reporting interfaces for risk assessment workflows.",
+        "Constructed backend APIs and frontend modules for analytics and monitoring.",
+        "Collaborated with backend, frontend and analytics teams to deliver reliable enterprise software."
+      ],
+      "tech": [
+        "React",
+        "REST APIs",
+        "Analytics",
+        "Data Visualization"
+      ]
+    }
+  ],
+  "projects": [
+    {
+      "title": "Diagramwise",
+      "short": "A browser workspace for designing and sharing system architecture.",
+      "description": "Diagramwise is a browser-based system design workspace for practicing architecture interviews and communicating real systems. Build interactive architecture diagrams, document design decisions, get structured feedback, and share designs with collaborators. Supports ER diagrams, Mermaid and SQL imports, and image exports.",
+      "tags": [
+        "System Design",
+        "React",
+        "TypeScript",
+        "React Flow"
+      ]
+    },
+    {
+      "title": "Learn Algo",
+      "short": "Step through algorithms visually, one decision at a time.",
+      "description": "Interactive visualizations that transform abstract concepts into intuitive understanding. Watch sorting, searching, and ML algorithms execute step-by-step.",
+      "tags": [
+        "Algorithms",
+        "DSA",
+        "ML",
+        "AI",
+        "Visualization",
+        "Next.js"
+      ]
+    }
+  ],
+  "education": [
+    {
+      "degree": "B.Tech in Computer Science Engineering",
+      "school": "Biju Patnaik University of Technology",
+      "date": "2013-2017"
+    },
+    {
+      "degree": "Higher Secondary",
+      "school": "Bellaguntha Science College",
+      "date": "2011-2013"
+    },
+    {
+      "degree": "High School",
+      "school": "G.T High School Bellaguntha",
+      "date": "2011"
+    }
+  ],
+  "certifications": [
+    {
+      "name": "Claude Certified Architect Foundations",
+      "issuer": "Anthropic"
+    },
+    {
+      "name": "Microsoft Certified: Azure Fundamentals (AZ-900)",
+      "issuer": "Microsoft",
+      "date": "2022"
+    },
+    {
+      "name": "Terraform Associate",
+      "issuer": "HashiCorp",
+      "date": "2023"
+    }
+  ]
+}

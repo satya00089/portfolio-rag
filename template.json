@@ -1,0 +1,361 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Transform": "AWS::Serverless-2016-10-31",
+  "Description": "Scoped portfolio assistant API with pinned Bedrock Guardrail and five fixed S3 quota slots per UTC day.",
+  "Parameters": {
+    "CorsOrigin": {
+      "Type": "String",
+      "Default": "https://satya00089.github.io",
+      "AllowedPattern": "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$",
+      "Description": "One exact HTTPS origin; use a separate stack and exact origin for staging."
+    },
+    "RuntimeQuotaBucketName": {
+      "Type": "String",
+      "MinLength": 3,
+      "MaxLength": 63,
+      "AllowedPattern": "^[a-z0-9][a-z0-9.-]*[a-z0-9]$",
+      "Description": "Existing private general-purpose S3 bucket. The Lambda can write only to the runtime-quota prefix."
+    }
+  },
+  "Resources": {
+    "BedrockGuardrail": {
+      "Type": "AWS::Bedrock::Guardrail",
+      "Properties": {
+        "Name": {
+          "Fn::Sub": "${AWS::StackName}-assistant-guardrail"
+        },
+        "Description": "Bounded public portfolio assistant: prompt attack, harmful content and contact data controls.",
+        "BlockedInputMessaging": "I can’t help with that request. I can answer questions grounded in the public résumé and published Field Notes.",
+        "BlockedOutputsMessaging": "I can’t provide that response. I can answer questions grounded in the public résumé and published Field Notes.",
+        "ContentPolicyConfig": {
+          "FiltersConfig": [
+            {
+              "Type": "PROMPT_ATTACK",
+              "InputStrength": "HIGH",
+              "OutputStrength": "NONE",
+              "InputAction": "BLOCK",
+              "InputEnabled": true,
+              "OutputAction": "NONE",
+              "OutputEnabled": false
+            },
+            {
+              "Type": "HATE",
+              "InputStrength": "MEDIUM",
+              "OutputStrength": "MEDIUM",
+              "InputAction": "BLOCK",
+              "InputEnabled": true,
+              "OutputAction": "BLOCK",
+              "OutputEnabled": true
+            },
+            {
+              "Type": "INSULTS",
+              "InputStrength": "MEDIUM",
+              "OutputStrength": "MEDIUM",
+              "InputAction": "BLOCK",
+              "InputEnabled": true,
+              "OutputAction": "BLOCK",
+              "OutputEnabled": true
+            },
+            {
+              "Type": "SEXUAL",
+              "InputStrength": "MEDIUM",
+              "OutputStrength": "MEDIUM",
+              "InputAction": "BLOCK",
+              "InputEnabled": true,
+              "OutputAction": "BLOCK",
+              "OutputEnabled": true
+            },
+            {
+              "Type": "VIOLENCE",
+              "InputStrength": "MEDIUM",
+              "OutputStrength": "MEDIUM",
+              "InputAction": "BLOCK",
+              "InputEnabled": true,
+              "OutputAction": "BLOCK",
+              "OutputEnabled": true
+            },
+            {
+              "Type": "MISCONDUCT",
+              "InputStrength": "MEDIUM",
+              "OutputStrength": "MEDIUM",
+              "InputAction": "BLOCK",
+              "InputEnabled": true,
+              "OutputAction": "BLOCK",
+              "OutputEnabled": true
+            }
+          ]
+        },
+        "SensitiveInformationPolicyConfig": {
+          "PiiEntitiesConfig": [
+            {
+              "Type": "EMAIL",
+              "Action": "BLOCK",
+              "InputAction": "BLOCK",
+              "InputEnabled": true,
+              "OutputAction": "BLOCK",
+              "OutputEnabled": true
+            },
+            {
+              "Type": "PHONE",
+              "Action": "BLOCK",
+              "InputAction": "BLOCK",
+              "InputEnabled": true,
+              "OutputAction": "BLOCK",
+              "OutputEnabled": true
+            },
+            {
+              "Type": "ADDRESS",
+              "Action": "BLOCK",
+              "InputAction": "BLOCK",
+              "InputEnabled": true,
+              "OutputAction": "BLOCK",
+              "OutputEnabled": true
+            }
+          ]
+        }
+      }
+    },
+    "BedrockGuardrailVersion": {
+      "Type": "AWS::Bedrock::GuardrailVersion",
+      "Properties": {
+        "GuardrailIdentifier": {
+          "Fn::GetAtt": [
+            "BedrockGuardrail",
+            "GuardrailId"
+          ]
+        },
+        "Description": "Immutable guardrail version managed with this stack."
+      }
+    },
+    "AssistantExecutionRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "portfolio-assistant-runtime",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-assistant:*"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "s3:PutObject",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:s3:::${RuntimeQuotaBucketName}/portfolio/runtime-quota/v1/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "s3:if-none-match": "*",
+                      "s3:x-amz-server-side-encryption": "AES256"
+                    }
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3vectors:GetIndex",
+                    "s3vectors:QueryVectors"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/portfolio-field-notes/index/portfolio-titan-v2"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "bedrock:InvokeModel",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/amazon.titan-embed-text-v2:0"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "bedrock:InvokeModel",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/openai.gpt-oss-20b-1:0"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "bedrock:GuardrailIdentifier": {
+                        "Fn::Sub": "${BedrockGuardrail.GuardrailArn}:${BedrockGuardrailVersion.Version}"
+                      }
+                    }
+                  }
+                },
+                {
+                  "Effect": "Deny",
+                  "Action": "bedrock:InvokeModel",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/openai.gpt-oss-20b-1:0"
+                  },
+                  "Condition": {
+                    "StringNotEquals": {
+                      "bedrock:GuardrailIdentifier": {
+                        "Fn::Sub": "${BedrockGuardrail.GuardrailArn}:${BedrockGuardrailVersion.Version}"
+                      }
+                    }
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "bedrock:ApplyGuardrail",
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "BedrockGuardrail",
+                      "GuardrailArn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "AssistantLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-assistant"
+        },
+        "RetentionInDays": 14
+      }
+    },
+    "AssistantFunction": {
+      "Type": "AWS::Serverless::Function",
+      "DependsOn": [
+        "AssistantLogGroup"
+      ],
+      "Properties": {
+        "FunctionName": {
+          "Fn::Sub": "${AWS::StackName}-assistant"
+        },
+        "CodeUri": "deploy/build/lambda-src",
+        "Handler": "api.handler.handler",
+        "Runtime": "python3.12",
+        "Timeout": 30,
+        "MemorySize": 512,
+        "Role": {
+          "Fn::GetAtt": [
+            "AssistantExecutionRole",
+            "Arn"
+          ]
+        },
+        "Environment": {
+          "Variables": {
+            "APP_ENV": "production",
+            "BEDROCK_REGION": {
+              "Ref": "AWS::Region"
+            },
+            "BEDROCK_CHAT_MODEL_ID": "openai.gpt-oss-20b-1:0",
+            "BEDROCK_GUARDRAIL_REQUIRED": "true",
+            "BEDROCK_GUARDRAIL_ID": {
+              "Fn::GetAtt": [
+                "BedrockGuardrailVersion",
+                "GuardrailId"
+              ]
+            },
+            "BEDROCK_GUARDRAIL_VERSION": {
+              "Fn::GetAtt": [
+                "BedrockGuardrailVersion",
+                "Version"
+              ]
+            },
+            "S3_VECTOR_BUCKET": "portfolio-field-notes",
+            "S3_VECTOR_INDEX": "portfolio-titan-v2",
+            "RATE_LIMIT_MODE": "s3",
+            "CORS_ALLOW_ORIGINS": {
+              "Ref": "CorsOrigin"
+            },
+            "RATE_LIMIT_BUCKET": {
+              "Ref": "RuntimeQuotaBucketName"
+            },
+            "RATE_LIMIT_EXPECTED_BUCKET_OWNER": {
+              "Ref": "AWS::AccountId"
+            }
+          }
+        },
+        "Events": {
+          "QueryRoute": {
+            "Type": "HttpApi",
+            "Properties": {
+              "ApiId": {
+                "Ref": "AssistantApi"
+              },
+              "Path": "/api/query",
+              "Method": "POST"
+            }
+          },
+          "HealthRoute": {
+            "Type": "HttpApi",
+            "Properties": {
+              "ApiId": {
+                "Ref": "AssistantApi"
+              },
+              "Path": "/api/health",
+              "Method": "GET"
+            }
+          }
+        }
+      }
+    },
+    "AssistantApi": {
+      "Type": "AWS::Serverless::HttpApi",
+      "Properties": {
+        "CorsConfiguration": {
+          "AllowOrigins": [
+            {
+              "Ref": "CorsOrigin"
+            }
+          ],
+          "AllowMethods": [
+            "GET",
+            "POST",
+            "OPTIONS"
+          ],
+          "AllowHeaders": [
+            "content-type"
+          ],
+          "MaxAge": 600
+        },
+        "DefaultRouteSettings": {
+          "ThrottlingBurstLimit": 2,
+          "ThrottlingRateLimit": 1
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "ApiUrl": {
+      "Description": "HTTP API base URL. Not live until this stack is explicitly deployed.",
+      "Value": {
+        "Fn::Sub": "https://${AssistantApi}.execute-api.${AWS::Region}.amazonaws.com"
+      }
+    },
+    "PinnedGuardrailIdentifier": {
+      "Value": {
+        "Fn::Sub": "${BedrockGuardrail.GuardrailArn}:${BedrockGuardrailVersion.Version}"
+      }
+    }
+  }
+}

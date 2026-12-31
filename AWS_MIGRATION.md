@@ -1,8 +1,9 @@
 # Move portfolio retrieval to Amazon S3 Vectors
 
 The API uses Titan Text Embeddings V2 and S3 Vectors in `ap-south-1` by default.
-GPT-6 Luna uses Bedrock's global inference profile, which can route inference
-outside Mumbai. Its OpenAI-compatible client talks to Bedrock, not OpenAI.
+The assistant currently uses OpenAI GPT-OSS 20B through the Bedrock Runtime
+Converse API in Mumbai. Chat and Titan embeddings use boto3 with standard
+AWS SigV4 credentials; the app does not use a Bedrock bearer token.
 The original MongoDB documents and OpenAI vectors are not changed by the copy.
 
 ## Before deploying
@@ -14,16 +15,15 @@ The original MongoDB documents and OpenAI vectors are not changed by the copy.
    the index; these store the original source text and metadata. These settings
    cannot be fixed by changing the application after the index is created.
 2. Set `S3_VECTOR_BUCKET`, `S3_VECTOR_INDEX` if you used a different name,
-   `BEDROCK_REGION=ap-south-1`, and `AWS_BEARER_TOKEN_BEDROCK` in a secure
-   local environment. Provide normal AWS credentials for S3 Vectors through
-   the standard AWS SDK credential chain (for example a restricted IAM role
-   or access keys). A Bedrock API key alone does **not** authorize S3 requests.
-   Never commit credentials or paste them into source control.
+   `BEDROCK_REGION=ap-south-1`. Provide AWS credentials for Bedrock and S3
+   Vectors through the standard AWS SDK credential chain (prefer a restricted
+   role or profile). Do not configure a new Bedrock bearer token. Never commit
+   credentials or paste them into source control.
 3. Give the migration identity permission for `s3vectors:PutVectors` on the
    index; the deployed API needs `s3vectors:QueryVectors` and
    `s3vectors:GetVectors`. Creating the bucket and index needs additional
-   permissions. The Bedrock key's identity also needs permission to invoke
-   Titan and the GPT-6 Luna inference profile.
+   permissions. The SDK identity also needs `bedrock:InvokeModel` on Titan
+   Text Embeddings V2 and `openai.gpt-oss-20b-1:0` for chat.
 4. Set `MONGODB_URI` and, if the deployed values are not the defaults,
    `MONGODB_DB` and `MONGODB_COLL` **locally for the migration only**. Defaults
    are `portfolio` and `portfolio_chunks`. Run a read-only check first:
@@ -44,10 +44,10 @@ The original MongoDB documents and OpenAI vectors are not changed by the copy.
    Re-running re-embeds the documents and incurs charges again. It does not delete
    records from either store. If documents change during the copy, rerun it after
    writes stop. This is a copy, not a live sync; keep the old service available.
-6. Configure the deployment with `AWS_BEARER_TOKEN_BEDROCK`,
-   `S3_VECTOR_BUCKET`, `S3_VECTOR_INDEX`, `BEDROCK_REGION`, and AWS SDK
-   credentials authorized for the two read actions above. `BEDROCK_CHAT_MODEL_ID`
-   optionally overrides `global.openai.gpt-6-luna`. The deployed API no longer
+6. Configure the deployment with `S3_VECTOR_BUCKET`, `S3_VECTOR_INDEX`,
+   `BEDROCK_REGION`, and an execution role authorized for the required Bedrock
+   and S3 Vectors actions. `BEDROCK_CHAT_MODEL_ID` optionally overrides
+   `openai.gpt-oss-20b-1:0`. The deployed API no longer
    needs `MONGODB_URI` or an OpenAI API key. For future content updates, use
    `scripts/index_portfolio.py` with the same S3 and Bedrock settings.
 7. Test several representative questions and verify their sources and answers

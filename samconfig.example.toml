@@ -1,0 +1,10 @@
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "portfolio-field-notes"
+region = "ap-south-1"
+s3_bucket = "nextgen-deployment-artifacts-402116777353-ap-south-1"
+s3_prefix = "portfolio"
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+parameter_overrides = "CorsOrigin=https://satya00089.github.io RuntimeQuotaBucketName=nextgen-deployment-artifacts-402116777353-ap-south-1"
