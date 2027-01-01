@@ -443,7 +443,7 @@ def test_gpt_oss_converse_shape_uses_low_reasoning_and_discards_reasoning_blocks
     (
         "Does Satya know Python?",
         "Public résumé: Python, FastAPI, and multi-agent workflows using Python and FastAPI.",
-        "Yeah, Python is one of my go-to languages. I use it for backend development and AI agents.",
+        "Yeah, I use Python for backend development and AI agents.",
     ),
     (
         "Is Python one of Satya's favorite languages?",
