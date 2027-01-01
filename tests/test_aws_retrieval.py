@@ -439,6 +439,39 @@ def test_gpt_oss_converse_shape_uses_low_reasoning_and_discards_reasoning_blocks
     assert api.bedrock_runtime_client.converse.call_count == 1
 
 
+@pytest.mark.parametrize("question, evidence, answer", [
+    (
+        "Does Satya know Python?",
+        "Public résumé: Python, FastAPI, and multi-agent workflows using Python and FastAPI.",
+        "Yeah, I use Python for backend development and AI agents.",
+    ),
+    (
+        "Is Python one of Satya's favorite languages?",
+        "Public résumé skills: Python.",
+        "The public résumé lists Python, but it doesn't say whether it's a favorite.",
+    ),
+])
+def test_first_person_voice_examples_remain_grounded_and_keep_guardrail(monkeypatch, question, evidence, answer):
+    api = load_api(monkeypatch)
+    api.CHAT_MODEL = "openai.gpt-oss-20b-1:0"
+    api.bedrock_runtime_client.converse.return_value = {
+        "stopReason": "end_turn",
+        "output": {"message": {"content": [{"text": answer}]}},
+    }
+    guardrail = {"guardrailIdentifier": "ab12cd34ef56", "guardrailVersion": "3", "trace": "disabled"}
+
+    result = api.ask_model(question, evidence, guardrail)
+
+    call = api.bedrock_runtime_client.converse.call_args.kwargs
+    assert result == answer
+    assert call["modelId"] == "openai.gpt-oss-20b-1:0"
+    assert call["system"] == [{"text": api.SYSTEM_PROMPT}]
+    assert "AI-powered representation of Satya Subudhi" in api.SYSTEM_PROMPT
+    assert "Do not upgrade a listed skill into a personal preference or claim of use" in api.SYSTEM_PROMPT
+    assert call["guardrailConfig"] == guardrail
+    assert api.bedrock_runtime_client.converse.call_count == 1
+
+
 @pytest.mark.parametrize("response", [
     {"stopReason": "max_tokens", "output": {"message": {"content": [{"text": "partial"}]}}},
     {"stopReason": "end_turn", "output": {"message": {"content": []}}},
