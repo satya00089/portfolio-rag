@@ -1,7 +1,7 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
   "Transform": "AWS::Serverless-2016-10-31",
-  "Description": "Scoped portfolio assistant API with pinned Bedrock Guardrail and five fixed S3 quota slots per UTC day.",
+  "Description": "Scoped portfolio assistant API with pinned Bedrock Guardrail and fifteen fixed S3 quota slots per UTC day.",
   "Parameters": {
     "CorsOrigin": {
       "Type": "String",

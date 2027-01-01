@@ -34,7 +34,7 @@ MAX_QUERY_CHARS = 1000
 MAX_CONTEXT_CHARS = 9000
 MAX_NOTE_CONTEXT_CHARS = 4500
 MAX_OUTPUT_TOKENS = 384
-MAX_DAILY_REQUESTS = 5
+MAX_DAILY_REQUESTS = 15
 MAX_BODY_BYTES = 8192
 PUBLISHED_CATEGORIES = {"AI Engineering", "Cloud & Infrastructure", "System Design", "Builds", "Lessons Learned"}
 NOTE_KEY = re.compile(r"^note:([a-z0-9]+(?:-[a-z0-9]+)*)$")
@@ -138,7 +138,7 @@ class QuotaUnavailable(Exception):
 
 
 class S3DailyLimiter:
-    """Reserve one of five deterministic UTC-day slots with conditional S3 PUTs."""
+    """Reserve one of fifteen deterministic UTC-day slots with conditional S3 PUTs."""
 
     PREFIX = "portfolio/runtime-quota/v1"
     MAX_CONFLICT_RETRIES = 2

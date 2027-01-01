@@ -255,7 +255,7 @@ def test_s3_quota_fails_closed_on_exhausted_conflicts_and_ambiguous_errors():
     assert ambiguous.objects == {"portfolio/runtime-quota/v1/2026-12-30/1"}
 
 
-def test_s3_quota_concurrent_reservations_never_exceed_five():
+def test_s3_quota_concurrent_reservations_never_exceed_fifteen():
     import api.main as api
 
     client = AtomicFakeS3()
@@ -270,10 +270,28 @@ def test_s3_quota_concurrent_reservations_never_exceed_five():
 
     with ThreadPoolExecutor(max_workers=32) as pool:
         results = list(pool.map(reserve, range(32)))
-    assert results.count("reserved") == 5
-    assert results.count("limited") == 27
-    assert len(client.objects) == 5
-    assert set(client.objects) == {f"portfolio/runtime-quota/v1/2026-12-30/{slot}" for slot in range(1, 6)}
+    assert results.count("reserved") == 15
+    assert results.count("limited") == 17
+    assert len(client.objects) == 15
+    assert set(client.objects) == {f"portfolio/runtime-quota/v1/2026-12-30/{slot}" for slot in range(1, 16)}
+
+
+def test_s3_quota_preserves_existing_first_five_slots_and_fills_slots_six_to_fifteen():
+    import api.main as api
+
+    client = AtomicFakeS3()
+    existing = {f"portfolio/runtime-quota/v1/2026-12-30/{slot}" for slot in range(1, 6)}
+    client.objects.update({key: b"reserved" for key in existing})
+    limiter = api.S3DailyLimiter("private-quota-bucket", "123456789012", client=client)
+
+    for _ in range(10):
+        limiter.consume("2026-12-30")
+
+    expected = {f"portfolio/runtime-quota/v1/2026-12-30/{slot}" for slot in range(1, 16)}
+    assert set(client.objects) == expected
+    assert existing <= set(client.objects)
+    with pytest.raises(api.DailyLimitReached):
+        limiter.consume("2026-12-30")
 
 
 @pytest.mark.parametrize("date", ["20261230", "2026-13-30", "2026-12-30T00:00:00Z"])
@@ -329,8 +347,16 @@ def test_s3_quota_day_rolls_at_utc_midnight(monkeypatch):
 def test_s3_quota_rejection_and_unavailable_bucket_skip_downstream(monkeypatch):
     api = load_api(monkeypatch)
     monkeypatch.setenv("RATE_LIMIT_MODE", "s3")
+    class FixedClock(datetime):
+        current = datetime(2026, 12, 30, 12, 0, 0, tzinfo=timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz) if tz else cls.current.replace(tzinfo=None)
+
+    monkeypatch.setattr(api, "datetime", FixedClock)
     client = AtomicFakeS3()
-    for slot in range(1, 6):
+    for slot in range(1, 16):
         client.objects[f"portfolio/runtime-quota/v1/2026-12-30/{slot}"] = b"reserved"
     limiter = api.S3DailyLimiter("private-quota-bucket", "123456789012", client=client)
     monkeypatch.setattr(api, "get_s3_limiter", lambda: limiter)
@@ -343,6 +369,7 @@ def test_s3_quota_rejection_and_unavailable_bucket_skip_downstream(monkeypatch):
     monkeypatch.setattr(api, "query_rag", answer)
     response = TestClient(api.app).post("/api/query", json={"q": "résumé"})
     assert response.status_code == 429
+    assert response.json()["detail"]["code"] == "daily_limit"
     assert downstream == []
 
     class MissingConfig:
